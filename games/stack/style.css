@@ -1,0 +1,111 @@
+.st-wrap {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  touch-action: none;
+  background: #0f1020;
+}
+.st-mount {
+  position: absolute;
+  inset: 0;
+}
+.st-mount canvas {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+}
+.st-hud {
+  position: absolute;
+  top: 8px;
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: none;
+}
+.st-score {
+  font-size: 64px;
+  font-weight: 900;
+  line-height: 1;
+  color: #fff;
+  text-shadow: 0 3px 12px rgba(0, 0, 0, 0.5);
+}
+.st-best {
+  margin-top: 4px;
+  font-size: 13px;
+  font-weight: 700;
+  color: rgba(233, 237, 246, 0.7);
+}
+.st-msg {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 24%;
+  text-align: center;
+  font-size: 22px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  color: #fde68a;
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.6);
+  pointer-events: none;
+  animation: st-pop 0.9s ease-out;
+}
+@keyframes st-pop {
+  0% { transform: scale(0.7); opacity: 0; }
+  20% { transform: scale(1.1); opacity: 1; }
+  100% { transform: translateY(-14px); opacity: 0; }
+}
+.st-hint {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 9%;
+  text-align: center;
+  font-size: 18px;
+  font-weight: 700;
+  color: #c7d2fe;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.7);
+  pointer-events: none;
+  animation: st-blink 1.4s ease-in-out infinite;
+}
+@keyframes st-blink { 50% { opacity: 0.35; } }
+.st-loading,
+.st-error {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  text-align: center;
+  color: #8d96ab;
+  pointer-events: none;
+}
+
+.st-over {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 24px 24px 12%;
+  background: linear-gradient(rgba(10, 10, 24, 0), rgba(10, 10, 24, 0.85) 45%);
+  text-align: center;
+}
+.st-over-title { font-size: 28px; font-weight: 900; color: #818cf8; }
+.st-over-score { font-size: 22px; font-weight: 700; }
+.st-over-best { font-size: 15px; color: #a5b0c8; margin-bottom: 10px; }
+.st-again {
+  min-width: 180px;
+  min-height: 56px;
+  border: 0;
+  border-radius: 16px;
+  background: #818cf8;
+  color: #11123a;
+  font-weight: 900;
+  font-size: 18px;
+}
+.st-again:active { transform: scale(0.97); }

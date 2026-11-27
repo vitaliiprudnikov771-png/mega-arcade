@@ -1,0 +1,100 @@
+.bs-wrap {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  touch-action: none;
+  background: #040406;
+}
+.bs-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.bs-hud {
+  position: absolute;
+  top: 8px;
+  left: 14px;
+  right: 14px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  pointer-events: none;
+}
+.bs-level { font-size: 20px; font-weight: 900; color: #fca5a5; }
+.bs-best { font-size: 13px; font-weight: 700; color: #6b7280; }
+.bs-banner {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 22%;
+  text-align: center;
+  font-size: 34px;
+  font-weight: 900;
+  letter-spacing: 0.1em;
+  color: #ef4444;
+  text-shadow: 0 0 18px rgba(239, 68, 68, 0.6);
+  pointer-events: none;
+  animation: bs-fade 1.6s ease-out forwards;
+}
+@keyframes bs-fade { 0% { opacity: 0; } 20% { opacity: 1; } 100% { opacity: 0; } }
+.bs-hint {
+  position: absolute;
+  left: 20px;
+  right: 20px;
+  bottom: 10%;
+  text-align: center;
+  font-size: 16px;
+  font-weight: 700;
+  color: #d1d5db;
+  text-shadow: 0 1px 4px #000;
+  pointer-events: none;
+}
+
+.bs-joybase {
+  position: absolute;
+  width: 128px;
+  height: 128px;
+  display: none;
+  place-items: center;
+  border-radius: 50%;
+  border: 2px solid rgba(253, 230, 138, 0.45);
+  background: rgba(253, 230, 138, 0.08);
+  pointer-events: none;
+}
+.bs-joybase.active { display: grid; }
+.bs-joyknob {
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  background: rgba(253, 230, 138, 0.7);
+}
+
+.bs-over {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  background: rgba(3, 3, 5, 0.88);
+  text-align: center;
+}
+.bs-over-title { font-size: 30px; font-weight: 900; color: #ef4444; text-shadow: 0 0 16px rgba(239, 68, 68, 0.5); }
+.bs-over-score { font-size: 20px; font-weight: 700; }
+.bs-over-best { font-size: 15px; color: #6b7280; margin-bottom: 10px; }
+.bs-again {
+  min-width: 180px;
+  min-height: 56px;
+  border: 0;
+  border-radius: 16px;
+  background: #ef4444;
+  color: #1c0505;
+  font-weight: 900;
+  font-size: 18px;
+}
+.bs-again:active { transform: scale(0.97); }
