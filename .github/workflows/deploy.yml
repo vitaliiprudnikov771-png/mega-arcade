@@ -29,18 +29,27 @@ jobs:
         with:
           enablement: true
 
-      - name: Prepare local Three.js runtime
+      - name: Prepare MEGA ARCADE V2 site
         run: |
-          mkdir -p vendor
+          set -euo pipefail
+          mkdir -p _site
+          cat mega-arcade-v2.bundle.zst.b64.parts/part* | base64 --decode > /tmp/mega-arcade-v2.tar.zst
+          echo "ee3a0b0f17a1f18d5e409595299c162b5ed04d6f1a15fd7679b9d5d4c619a7b6  /tmp/mega-arcade-v2.tar.zst" | sha256sum --check
+          command -v zstd
+          zstd -d -c /tmp/mega-arcade-v2.tar.zst | tar -xf - -C _site
+          mkdir -p _site/vendor
           curl --fail --location --silent --show-error \
             https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.min.js \
-            --output vendor/three.min.js
-          test -s vendor/three.min.js
+            --output _site/vendor/three.min.js
+          test -s _site/index.html
+          test -s _site/app.js
+          test -s _site/vendor/three.min.js
+          test -d _site/games
 
       - name: Upload site
         uses: actions/upload-pages-artifact@v3
         with:
-          path: .
+          path: ./_site
           name: github-pages-${{ github.run_attempt }}
 
       - name: Deploy
