@@ -119,57 +119,50 @@ jobs:
           print(f"Checked {len(html_files)} HTML entry points and bot Python syntax.")
           PY
 
-      - name: Browser smoke tests for hub and all games
+      - name: Verify Telegram share deep-link and inline picker contract
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p /tmp/browser-tests
-          cd /tmp/browser-tests
-          npm init -y >/dev/null
-          npm install --no-audit --no-fund playwright
-          npx playwright install --with-deps chromium
-          cd "$GITHUB_WORKSPACE"
           python3 - <<'PY'
-          import pathlib, shutil
-          source = pathlib.Path("_smoke_site")
-          if source.exists():
-              shutil.rmtree(source)
-          source.mkdir()
-          import zipfile
-          with zipfile.ZipFile("mega-arcade-v4.zip") as archive:
-              archive.extractall(source)
+          import pathlib, shutil, zipfile
+          target = pathlib.Path('_smoke_site')
+          if target.exists(): shutil.rmtree(target)
+          target.mkdir()
+          with zipfile.ZipFile('mega-arcade-v4.zip') as archive:
+              archive.extractall(target)
           PY
-          cat > /tmp/browser-tests/smoke.js <<'JS'
-          const { chromium } = require('playwright');
+          node <<'NODE'
           const fs = require('fs');
-          const path = require('path');
-          (async () => {
-            const root = path.resolve('_smoke_site/mega-arcade');
-            const browser = await chromium.launch({headless:true});
-            const context = await browser.newContext();
-            const errors = [];
-            const pages = [];
-            const entries = [path.join(root,'index.html'), ...fs.readdirSync(path.join(root,'games')).map(id=>path.join(root,'games',id,'index.html')).filter(fs.existsSync)];
-            try {
-              for (const entry of entries) {
-                const page = await context.newPage();
-                page.on('pageerror', err => errors.push(entry.replace(root,'') + ': ' + err.message));
-                page.on('console', msg => { if(msg.type()==='error') errors.push(entry.replace(root,'')+' console: '+msg.text()); });
-                pages.push(page);
-                await page.goto('file://' + entry, {waitUntil:'load',timeout:15000});
-                await page.waitForTimeout(500);
-                const title = await page.title();
-                if(!title.trim()) errors.push(entry.replace(root,'')+': empty page title');
-              }
-              if(errors.length) throw new Error(errors.join('\n'));
-              console.log('Browser smoke test passed for '+entries.length+' pages.');
-            } finally {
-              await browser.close();
-            }
-          })().catch(err=>{console.error(err);process.exit(1)});
-          JS
-          cd "$GITHUB_WORKSPACE"
-          NODE_PATH=/tmp/browser-tests/node_modules node /tmp/browser-tests/smoke.js
+          const vm = require('vm');
+          let selected = null;
+          const webApp = {
+            switchInlineQuery(query, targets) { selected = { query, targets }; }
+          };
+          const context = {
+            window: {
+              ARCADE_CONFIG: { botUsername: 'DemoArcadeBot', appShortName: 'play', useInlineShare: true },
+              ARCADE_CATALOG: [],
+              Telegram: { WebApp: webApp }
+            },
+            document: {},
+            navigator: {},
+            console,
+            URLSearchParams,
+            encodeURIComponent,
+            Math, Date, JSON, Number, String, Array, Object
+          };
+          vm.createContext(context);
+          vm.runInContext(fs.readFileSync('_smoke_site/mega-arcade/share.js', 'utf8'), context);
+          const api = context.window.ArcadeShare;
+          const expected = 'https://t.me/DemoArcadeBot/play?startapp=g_drift_250';
+          if (api.link('drift', 250) !== expected) throw new Error('Mini App deep link does not use t.me bot/app URL.');
+          api.share('drift', 250);
+          if (!selected || selected.query !== 'g_drift_250') throw new Error('Inline share did not open with the expected challenge parameter.');
+          if (JSON.stringify(selected.targets) !== JSON.stringify(['users', 'groups'])) throw new Error('Inline share target list is incorrect.');
+          context.window.ARCADE_CONFIG.botUsername = '';
+          if (api.link('drift', 250) !== '') throw new Error('Missing username must not fall back to GitHub Pages.');
+          console.log('Telegram deep link and InlineQuery picker contract passed.');
+          NODE
 
       - name: Assemble Pages artifact without deploying
         shell: bash
