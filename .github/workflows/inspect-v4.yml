@@ -1,28 +1,258 @@
-name: Inspect V4 stabilization targets
+name: Apply V4 stabilization patch
+
 on:
   push:
     branches: [fix/v4-stabilization]
     paths: [".github/workflows/inspect-v4.yml"]
+
 permissions:
-  contents: read
+  contents: write
+
 jobs:
-  inspect:
+  patch:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Locate preallocated pools (read-only)
+      - name: Patch V4 archive and run focused checks (no browser tests)
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import re, zipfile
-          z=zipfile.ZipFile("mega-arcade-v4.zip")
-          for name in ("mega-arcade/games/skyjumper/game.js","mega-arcade/games/basement/game.js"):
-              lines=z.read(name).decode().splitlines()
-              print("\n===",name,"===")
-              matches=[i for i,x in enumerate(lines) if re.search(r"parts|makePoints|g\.fx|fx\s*:|fx\s*=|dust\s*:|dust\s*=",x,re.I)]
-              for i in matches:
-                  print(f"--- {i+1} ---")
-                  for j in range(max(0,i-3),min(len(lines),i+5)):
-                      print(f"{j+1}: {lines[j]}")
+          import ast
+          import difflib
+          import pathlib
+          import re
+          import subprocess
+          import tempfile
+          import zipfile
+
+          archive_path = pathlib.Path("mega-arcade-v4.zip")
+          old_archive = archive_path.read_bytes()
+          with tempfile.TemporaryDirectory() as td:
+              temp = pathlib.Path(td)
+              with zipfile.ZipFile(archive_path) as z:
+                  z.extractall(temp)
+              root = temp / "mega-arcade"
+              assert (root / "config.js").is_file()
+              assert (root / "share.js").is_file()
+
+              changes = []
+
+              def replace_once(path, old, new, label):
+                  file = root / path
+                  before = file.read_text(encoding="utf-8")
+                  count = before.count(old)
+                  if count != 1:
+                      raise SystemExit(f"{label}: expected exactly one old block, found {count} in {path}")
+                  after = before.replace(old, new, 1)
+                  file.write_text(after, encoding="utf-8")
+                  changes.append((path, before, after, label))
+
+              # 1. Telegram runtime config. The real username is intentionally left for the owner.
+              replace_once(
+                  "config.js",
+                  """window.ARCADE_CONFIG = {
+            botUsername: '',     // e.g. 'MegaArcadeBot'  (without @)
+            appShortName: '',    // short name from BotFather /newapp, e.g. 'play'. Leave empty to use the bot's Main Mini App link.
+            apiUrl: '',          // base URL of the bot backend (see bot/), e.g. 'https://arcade.example.com'
+            useSendData: false,  // true only if the app is opened from a reply-keyboard web_app button (sendData closes the app)
+            useInlineShare: false // true = Share button calls Telegram.WebApp.switchInlineQuery (needs /setinline in BotFather)
+          };""",
+                  """window.ARCADE_CONFIG = {
+            botUsername: '',     // REQUIRED: Telegram bot username without @; fill after BotFather setup.
+            appShortName: 'play',
+            apiUrl: 'https://mega-arcade-bot.onrender.com',
+            useSendData: false,
+            useInlineShare: true // Telegram chat picker via switchInlineQuery; enable /setinline in BotFather.
+          };""",
+                  "Telegram config"
+              )
+
+              # 2. Deep links must never fall back to the GitHub Pages origin.
+              replace_once(
+                  "share.js",
+                  """    link: function (id, score) {
+                var c = cfg();
+                if (!c.botUsername) return window.location.href.split('#')[0].split('?')[0] + '?startapp=' + API.param(id, score);
+                var base = 'https://t.me/' + c.botUsername + (c.appShortName ? '/' + c.appShortName : '');
+                return base + '?startapp=' + API.param(id, score);
+              },""",
+                  """    link: function (id, score) {
+                var c = cfg();
+                var username = String(c.botUsername || '').trim().replace(/^@/, '');
+                var app = String(c.appShortName || 'play').trim();
+                if (!username || !app) return '';
+                return 'https://t.me/' + username + '/' + app + '?startapp=' + API.param(id, score);
+              },""",
+                  "Telegram deep link generation"
+              )
+
+              replace_once(
+                  "share.js",
+                  """    share: function (id, score) {
+                var link = API.link(id, score), text = API.text(id, score), t = tg();
+                if (window.Achievements) window.Achievements.add('share.count', 1);
+                if (cfg().useInlineShare && t && t.switchInlineQuery) {
+                  // opens the chat picker and drops "@bot g_<game>_<score>" into the input; needs Inline Mode in BotFather
+                  try { t.switchInlineQuery(API.param(id, score), ['users', 'groups', 'channels']); return; } catch (e) { /* fall through */ }
+                }
+                if (cfg().useSendData && t && t.sendData) {
+                  try { t.sendData(JSON.stringify({ type: 'share', game: id, score: score })); return; } catch (e) { /* fall through */ }
+                }
+                var shareUrl = 'https://t.me/share/url?url=' + encodeURIComponent(link) + '&text=' + encodeURIComponent(text);
+                if (t && t.openTelegramLink && cfg().botUsername) {
+                  try { t.openTelegramLink(shareUrl); return; } catch (e) { /* fall through */ }
+                }
+                if (navigator.share) {
+                  navigator.share({ title: 'MEGA ARCADE', text: text, url: link }).catch(function () { /* cancelled */ });
+                  return;
+                }
+                var full = text + ' ' + link;
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                  navigator.clipboard.writeText(full).then(function () { toast('Ссылка скопирована'); }, function () { toast(full); });
+                } else {
+                  toast('Ссылка: ' + link);
+                }
+              },""",
+                  """    share: function (id, score) {
+                var link = API.link(id, score), text = API.text(id, score), t = tg();
+                if (window.Achievements) window.Achievements.add('share.count', 1);
+                if (cfg().useInlineShare && t && typeof t.switchInlineQuery === 'function') {
+                  // BotFather /setinline is required; the bot already handles InlineQuery updates.
+                  try { t.switchInlineQuery(API.param(id, score), ['users', 'groups']); return; } catch (e) { /* fall through */ }
+                }
+                if (cfg().useSendData && t && t.sendData) {
+                  try { t.sendData(JSON.stringify({ type: 'share', game: id, score: score })); return; } catch (e) { /* fall through */ }
+                }
+                if (!link) {
+                  toast('Укажи botUsername в config.js (без @), чтобы создать ссылку Mini App.');
+                  return;
+                }
+                var shareUrl = 'https://t.me/share/url?url=' + encodeURIComponent(link) + '&text=' + encodeURIComponent(text);
+                if (t && t.openTelegramLink) {
+                  try { t.openTelegramLink(shareUrl); return; } catch (e) { /* fall through */ }
+                }
+                if (navigator.share) {
+                  navigator.share({ title: 'MEGA ARCADE', text: text, url: link }).catch(function () { /* cancelled */ });
+                  return;
+                }
+                var full = text + ' ' + link;
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                  navigator.clipboard.writeText(full).then(function () { toast('Ссылка скопирована'); }, function () { toast(full); });
+                } else {
+                  toast('Ссылка: ' + full);
+                }
+              },""",
+                  "Telegram share action"
+              )
+
+              # 3. Cap the rendering resolution across the hub and games at 1.5.
+              dpr_count = 0
+              dpr_files = []
+              for file in root.rglob("*.js"):
+                  before = file.read_text(encoding="utf-8", errors="replace")
+                  after = before.replace("Math.min(window.devicePixelRatio || 1, 2)", "Math.min(window.devicePixelRatio || 1, 1.5)")
+                  after = after.replace("Math.min(2, window.devicePixelRatio || 1)", "Math.min(1.5, window.devicePixelRatio || 1)")
+                  if after != before:
+                      file.write_text(after, encoding="utf-8")
+                      dpr_count += before.count("Math.min(window.devicePixelRatio || 1, 2)") + before.count("Math.min(2, window.devicePixelRatio || 1)")
+                      dpr_files.append(str(file.relative_to(root)))
+                      changes.append((str(file.relative_to(root)), before, after, "DPR cap"))
+
+              if dpr_count < 3:
+                  raise SystemExit(f"Expected multiple DPR caps to update, changed {dpr_count}")
+
+              # 4. Neon Drift: retain its preallocated Object Pool, reduce capacity from 140 to 50.
+              replace_once(
+                  "games/drift/game.js",
+                  "var cap = 140, pos = new Float32Array(cap * 3), col = new Float32Array(cap * 3);",
+                  "var cap = 50, pos = new Float32Array(cap * 3), col = new Float32Array(cap * 3);",
+                  "Neon Drift particle pool"
+              )
+              replace_once(
+                  "games/drift/game.js",
+                  "renderer = new THREE.WebGLRenderer({ antialias: true });\n        renderer.setPixelRatio",
+                  "renderer = new THREE.WebGLRenderer({ antialias: true });\n        renderer.shadowMap.enabled = false;\n        renderer.setPixelRatio",
+                  "Neon Drift shadow map"
+              )
+
+              # 5. Sky Jumper: reduce its typed-array particle pool to 50 and disable shadows.
+              sky = root / "games/skyjumper/game.js"
+              before = sky.read_text(encoding="utf-8")
+              after, n = re.subn(r"(?m)^(\s*(?:var\s+)?PART_N\s*=\s*)\d+(\s*;)", r"\g<1>50\g<2>", before)
+              if n != 1:
+                  raise SystemExit(f"Sky Jumper PART_N: expected one assignment, found {n}")
+              after2, n2 = after.replace(
+                  "renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });\n    renderer.setClearColor",
+                  "renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });\n    renderer.shadowMap.enabled = false;\n    renderer.setClearColor"
+              ), after.count("renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });\n    renderer.setClearColor")
+              if n2 != 1:
+                  raise SystemExit(f"Sky Jumper renderer setup: expected one match, found {n2}")
+              sky.write_text(after2, encoding="utf-8")
+              changes.append(("games/skyjumper/game.js", before, after2, "Sky Jumper particle pool and shadow map"))
+
+              # 6. Basement Escape already has a fixed pool of 48 FX particles; preserve it.
+              basement = (root / "games/basement/game.js").read_text(encoding="utf-8")
+              if "for (i = 0; i < 48; i++) g.fx.push({ on: false" not in basement:
+                  raise SystemExit("Basement Escape preallocated FX pool is not the expected 48 slots")
+              if "var dt = Math.min(Math.max((t - last) / 1000, 0), 0.05);" not in basement:
+                  raise SystemExit("Basement Escape delta-time loop is missing")
+
+              # Delta-time loops already exist in Drift and Sky Jumper; preserve game timing.
+              for rel in ("games/drift/game.js", "games/skyjumper/game.js"):
+                  source = (root / rel).read_text(encoding="utf-8")
+                  if not re.search(r"var dt = Math\.min\(Math\.max\(\(t - last\) / 1000, 0\), 0\.0[45]\);", source):
+                      raise SystemExit(f"Delta-time loop missing in {rel}")
+
+              # Focused verification: syntax only; intentionally no browser/page-load smoke tests.
+              js_files = list(root.rglob("*.js"))
+              for file in js_files:
+                  subprocess.run(["node", "--check", str(file)], check=True, stdout=subprocess.DEVNULL)
+              bot_file = root / "bot" / "bot.py"
+              ast.parse(bot_file.read_text(encoding="utf-8"), filename=str(bot_file))
+              requirements = (root / "bot" / "requirements.txt").read_text(encoding="utf-8")
+              for package in ("aiogram", "aiohttp", "python-dotenv"):
+                  if package not in requirements:
+                      raise SystemExit(f"Missing bot dependency: {package}")
+
+              config = (root / "config.js").read_text(encoding="utf-8")
+              share = (root / "share.js").read_text(encoding="utf-8")
+              drift = (root / "games/drift/game.js").read_text(encoding="utf-8")
+              sky_text = (root / "games/skyjumper/game.js").read_text(encoding="utf-8")
+              assert "appShortName: 'play'" in config and "useInlineShare: true" in config
+              assert "apiUrl: 'https://mega-arcade-bot.onrender.com'" in config
+              assert "location.href.split" not in share
+              assert "['users', 'groups']" in share and "['users', 'groups', 'channels']" not in share
+              assert "var cap = 50" in drift and "renderer.shadowMap.enabled = false" in drift
+              assert "PART_N = 50" in sky_text and "renderer.shadowMap.enabled = false" in sky_text
+              assert "renderer.shadowMap.enabled = false" in drift
+              assert not re.search(r"devicePixelRatio\s*\|\|\s*1\s*,\s*2\s*\)", "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in root.rglob("*.js")))
+              print(f"Focused checks passed: {len(js_files)} JavaScript syntax checks, bot Python AST, dependencies, share routing, particle pools, DPR and delta-time.")
+              print("DPR cap updated in: " + ", ".join(sorted(set(dpr_files))))
+              print("Basement Escape particle pool retained at 48 (preallocated).")
+              print("Bot source already implements @router.inline_query and answers InlineQuery results; no bot.py rewrite required.")
+
+              # Write the archive with the original top-level mega-arcade/ path.
+              new_archive = temp.parent / "mega-arcade-v4-patched.zip"
+              with zipfile.ZipFile(new_archive, "w", compression=zipfile.ZIP_DEFLATED) as out:
+                  for file in sorted(temp.rglob("*")):
+                      if file.is_file():
+                          out.write(file, file.relative_to(temp).as_posix())
+              with zipfile.ZipFile(new_archive) as verify:
+                  bad = verify.testzip()
+                  if bad:
+                      raise SystemExit(f"ZIP CRC failure: {bad}")
+              archive_path.write_bytes(new_archive.read_bytes())
+
+          print("Archive SHA-256 after patch:")
+          import hashlib
+          print(hashlib.sha256(archive_path.read_bytes()).hexdigest())
           PY
+
+          git status --short
+          git config user.name "INKsys"
+          git config user.email "vitaliiprudnikov771-png@users.noreply.github.com"
+          git rm .github/workflows/inspect-v4.yml
+          git add mega-arcade-v4.zip
+          git commit -m "fix: stabilize MEGA ARCADE V4 sharing and 3D performance"
+          git push origin HEAD:fix/v4-stabilization
