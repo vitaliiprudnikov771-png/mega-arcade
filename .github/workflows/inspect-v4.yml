@@ -1,0 +1,82 @@
+name: Inspect V4 stabilization targets
+
+on:
+  push:
+    branches: [fix/v4-stabilization]
+    paths:
+      - ".github/workflows/inspect-v4.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Inspect archive source (read-only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib, re, zipfile
+          archive = zipfile.ZipFile("mega-arcade-v4.zip")
+          names = archive.namelist()
+          root = "mega-arcade/"
+          print("=== V4 FILES OF INTEREST ===")
+          for name in names:
+              if name.startswith(root) and (
+                  name.endswith("config.js") or name.endswith("catalog.js") or
+                  name.endswith("/game.js") or name.endswith("app.js") or
+                  name.endswith("index.html") or name.endswith("requirements.txt") or
+                  name.endswith("bot.py")
+              ):
+                  print(name)
+          def show(name):
+              try:
+                  text = archive.read(name).decode("utf-8")
+              except Exception:
+                  return
+              print(f"\n===== {name} =====")
+              print(text[:12000])
+          show("mega-arcade/config.js")
+          show("mega-arcade/catalog.js")
+          show("mega-arcade/bot/requirements.txt")
+          print("\n===== SHARE / URL REFERENCES =====")
+          for name in names:
+              if not name.startswith(root) or not name.endswith(".js"):
+                  continue
+              lines = archive.read(name).decode("utf-8", "replace").splitlines()
+              hits = [i for i, line in enumerate(lines) if re.search(
+                  r"switchInlineQuery|share/url|shareGame|shareScore|share|BOT_USERNAME|APP_SHORT_NAME|startapp|location\.origin|t\.me/",
+                  line, re.I)]
+              if hits:
+                  print(f"\n--- {name} ---")
+                  seen = set()
+                  for i in hits:
+                      for j in range(max(0, i-2), min(len(lines), i+3)):
+                          if j not in seen:
+                              print(f"{j+1}: {lines[j]}")
+                              seen.add(j)
+          print("\n===== 3D PERFORMANCE REFERENCES =====")
+          targets = ("neon", "drift", "sky", "jumper", "basement", "escape")
+          for name in names:
+              if not name.startswith(root + "games/") or not name.endswith(".js"):
+                  continue
+              low = name.lower()
+              if not any(t in low for t in targets):
+                  continue
+              lines = archive.read(name).decode("utf-8", "replace").splitlines()
+              print(f"\n--- {name} ({len(lines)} lines) ---")
+              terms = r"setPixelRatio|shadowMap|requestAnimationFrame|performance\.now|delta|particle|bullet|new (?:THREE\.)?(?:Vector|Mesh|Object|Sprite|Points)|\.push\("
+              hits = [i for i,line in enumerate(lines) if re.search(terms,line,re.I)]
+              seen = set()
+              for i in hits:
+                  for j in range(max(0,i-1),min(len(lines),i+2)):
+                      if j not in seen:
+                          print(f"{j+1}: {lines[j]}")
+                          seen.add(j)
+                  if len(seen) > 180:
+                      print("... excerpt capped ...")
+                      break
+          PY
