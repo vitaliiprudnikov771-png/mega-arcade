@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: mega-arcade-bot
+    runtime: python
+    plan: free
+    buildCommand: >-
+      python -c "import zipfile; zipfile.ZipFile('mega-arcade-v4.zip').extractall('.')"
+      && pip install -r mega-arcade/bot/requirements.txt
+    startCommand: python mega-arcade/bot/bot.py
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: BOT_USERNAME
+        sync: false
+      - key: WEBAPP_URL
+        value: https://vitaliiprudnikov771-png.github.io/mega-arcade/
+      - key: APP_SHORT_NAME
+        value: play
+      - key: ALLOWED_ORIGIN
+        value: https://vitaliiprudnikov771-png.github.io
+      - key: PUBLIC_URL
+        sync: false
+      - key: WEBHOOK_SECRET
+        sync: false

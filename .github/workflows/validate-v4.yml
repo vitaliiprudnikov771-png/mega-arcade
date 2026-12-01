@@ -1,0 +1,203 @@
+name: Validate MEGA ARCADE V4
+
+on:
+  push:
+    branches: [fix/deploy-v4]
+    paths:
+      - ".github/workflows/deploy.yml"
+      - ".github/workflows/validate-v4.yml"
+      - "mega-arcade-v4.zip"
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/**"
+      - "mega-arcade-v4.zip"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Validate archive and source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s mega-arcade-v4.zip
+          unzip -tq mega-arcade-v4.zip
+
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT
+          unzip -q mega-arcade-v4.zip -d "$tmp_dir"
+          src="$tmp_dir/mega-arcade"
+          test -s "$src/index.html"
+          test -s "$src/app.js"
+          test -s "$src/catalog.js"
+          test -s "$src/vendor/three.min.js"
+          test -d "$src/games"
+
+          python3 - "$GITHUB_WORKSPACE/mega-arcade-v4.zip" <<'PY'
+          import sys
+          import zipfile
+          with zipfile.ZipFile(sys.argv[1]) as archive:
+              names = archive.namelist()
+              bad = [name for name in names if "/.git/" in name or "/__pycache__/" in name or name.endswith((".pyc", ".pyo"))]
+              if bad:
+                  raise SystemExit("V4 archive contains repository metadata or Python cache: " + ", ".join(bad[:10]))
+              bot = archive.read("mega-arcade/bot/bot.py").decode("utf-8")
+              if "15 игр в одном приложении" not in bot:
+                  raise SystemExit("V4 bot greeting must report all 15 games.")
+          print("V4 archive is clean and its bot greeting matches the catalog.")
+          PY
+
+          echo "=== JavaScript syntax ==="
+          find "$src" -type f -name '*.js' -print0 | xargs -0 -r -n1 node --check
+
+          echo "=== Game module contract ==="
+          node - "$src" <<'NODE'
+          const fs = require('fs');
+          const path = require('path');
+          const vm = require('vm');
+          const root = process.argv[2];
+          const context = {
+            window: { Games: {}, ARCADE_CONFIG: {}, localStorage: { getItem: () => null, setItem: () => {} } },
+            document: { currentScript: { src: 'https://example.test/games/module/game.js' } },
+            localStorage: { getItem: () => null, setItem: () => {} },
+            console, Math, Date, JSON, Number, String, Array, Object, Map, Set,
+            Uint8Array, Int16Array, Float32Array, Float64Array, Uint32Array,
+            Promise, Error, parseInt, parseFloat, isNaN, Infinity,
+            performance: { now: () => 0 }, requestAnimationFrame: () => 1,
+            cancelAnimationFrame: () => {}, setTimeout: () => 1, clearTimeout: () => {},
+            setInterval: () => 1, clearInterval: () => {}, URL
+          };
+          vm.createContext(context);
+          const catalogPath = path.join(root, 'catalog.js');
+          vm.runInContext(fs.readFileSync(catalogPath, 'utf8'), context, { filename: catalogPath });
+          const source = fs.readFileSync(catalogPath, 'utf8');
+          const ids = [...source.matchAll(/\{\s*id:\s*'([^']+)'\s*,\s*tab:/g)].map(match => match[1]);
+          if (ids.length !== 15 || new Set(ids).size !== 15) throw new Error('Expected exactly 15 unique games.');
+          for (const id of ids) {
+            const file = path.join(root, 'games', id, 'game.js');
+            if (!fs.existsSync(file)) throw new Error('Missing game module: ' + id);
+            vm.runInContext(fs.readFileSync(file, 'utf8'), context, { filename: file });
+            const api = context.window.Games[id];
+            const methods = ['init', 'pause', 'resume', 'restart', 'destroy'];
+            if (!api || methods.some(method => typeof api[method] !== 'function')) {
+              throw new Error('Invalid game API contract: ' + id);
+            }
+          }
+          console.log('Registered and verified all ' + ids.length + ' game modules.');
+          NODE
+
+          echo "=== HTML and Python checks ==="
+          python3 - "$src" <<'PY'
+          import ast
+          import pathlib
+          import re
+          import sys
+          root = pathlib.Path(sys.argv[1])
+          missing = []
+          html_files = [root / "index.html", *sorted((root / "games").glob("*/index.html"))]
+          for html in html_files:
+              source = html.read_text(encoding="utf-8")
+              for ref in re.findall(r'(?:src|href)=["\']([^"\']+)["\']', source):
+                  if ref.startswith(("http://", "https://", "data:", "#", "javascript:", "mailto:")):
+                      continue
+                  clean = ref.split("?", 1)[0].split("#", 1)[0]
+                  target = (html.parent / clean).resolve()
+                  if not target.is_file() and not target.is_dir():
+                      missing.append(f"{html.relative_to(root)} -> {ref}")
+          if missing:
+              raise SystemExit("Missing local HTML references:\n" + "\n".join(missing))
+          bot = root / "bot" / "bot.py"
+          if bot.is_file():
+              ast.parse(bot.read_text(encoding="utf-8"), filename=str(bot))
+          print(f"Checked {len(html_files)} HTML entry points and bot Python syntax.")
+          PY
+
+      - name: Browser smoke tests for hub and all games
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/browser-tests
+          cd /tmp/browser-tests
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund playwright
+          npx playwright install --with-deps chromium
+          cd "$GITHUB_WORKSPACE"
+          python3 - <<'PY'
+          import pathlib, shutil
+          source = pathlib.Path("_smoke_site")
+          if source.exists():
+              shutil.rmtree(source)
+          source.mkdir()
+          import zipfile
+          with zipfile.ZipFile("mega-arcade-v4.zip") as archive:
+              archive.extractall(source)
+          PY
+          cat > /tmp/browser-tests/smoke.js <<'JS'
+          const { chromium } = require('playwright');
+          const fs = require('fs');
+          const path = require('path');
+          (async () => {
+            const root = path.resolve('_smoke_site/mega-arcade');
+            const browser = await chromium.launch({headless:true});
+            const context = await browser.newContext();
+            const errors = [];
+            const pages = [];
+            const entries = [path.join(root,'index.html'), ...fs.readdirSync(path.join(root,'games')).map(id=>path.join(root,'games',id,'index.html')).filter(fs.existsSync)];
+            try {
+              for (const entry of entries) {
+                const page = await context.newPage();
+                page.on('pageerror', err => errors.push(entry.replace(root,'') + ': ' + err.message));
+                page.on('console', msg => { if(msg.type()==='error') errors.push(entry.replace(root,'')+' console: '+msg.text()); });
+                pages.push(page);
+                await page.goto('file://' + entry, {waitUntil:'load',timeout:15000});
+                await page.waitForTimeout(500);
+                const title = await page.title();
+                if(!title.trim()) errors.push(entry.replace(root,'')+': empty page title');
+              }
+              if(errors.length) throw new Error(errors.join('\n'));
+              console.log('Browser smoke test passed for '+entries.length+' pages.');
+            } finally {
+              await browser.close();
+            }
+          })().catch(err=>{console.error(err);process.exit(1)});
+          JS
+          cd "$GITHUB_WORKSPACE"
+          NODE_PATH=/tmp/browser-tests/node_modules node /tmp/browser-tests/smoke.js
+
+      - name: Assemble Pages artifact without deploying
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT
+          unzip -q mega-arcade-v4.zip -d "$tmp_dir"
+          src="$tmp_dir/mega-arcade"
+          mkdir -p _site
+          cp -a "$src/." _site/
+          rm -rf _site/.git _site/.github
+          find _site -type d -name __pycache__ -prune -exec rm -rf {} +
+          find _site -type f \( -name '*.pyc' -o -name '*.pyo' -o -name '.gitignore' -o -name '.env' -o -name '.env.*' \) -delete
+          test -s _site/index.html
+          test -s _site/vendor/three.min.js
+          test -f _site/.nojekyll
+          test ! -e _site/.git
+          test ! -e _site/.github
+          if find _site -type f \( -name '.env' -o -name '.env.*' \) | grep -q .; then
+            echo "Environment files must not be published."
+            exit 1
+          fi
+          echo "Pages payload ready: $(find _site -type f | wc -l) files."
+
+      - name: Validate Pages artifact packaging (no deployment)
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: ./_site
+          include-hidden-files: true
+
