@@ -181,7 +181,7 @@ jobs:
           find _site -type f \( -name '*.pyc' -o -name '*.pyo' -o -name '.gitignore' -o -name '.env' -o -name '.env.*' \) -delete
           test -s _site/index.html
           test -s _site/vendor/three.min.js
-          test -s _site/.nojekyll
+          test -f _site/.nojekyll
           test ! -e _site/.git
           test ! -e _site/.github
           if find _site -type f \( -name '.env' -o -name '.env.*' \) | grep -q .; then
