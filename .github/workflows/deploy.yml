@@ -22,10 +22,10 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@v6
         with:
           enablement: true
 
@@ -54,7 +54,7 @@ jobs:
           # Never publish repository metadata or Python bytecode.
           rm -rf _site/.git _site/.github
           find _site -type d -name __pycache__ -prune -exec rm -rf {} +
-          find _site -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete
+          find _site -type f \( -name '*.pyc' -o -name '*.pyo' -o -name '.gitignore' -o -name '.env' -o -name '.env.*' \) -delete
 
           test ! -e _site/.git
           test -s _site/index.html
@@ -109,12 +109,13 @@ jobs:
           PY
 
       - name: Upload site
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: ./_site
+          include-hidden-files: true
 
       - name: Deploy
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5.0.1
         with:
           artifact_name: github-pages
