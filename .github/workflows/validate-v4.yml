@@ -14,7 +14,7 @@ on:
       - "mega-arcade-v4.zip"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   validate:
@@ -25,8 +25,6 @@ jobs:
 
       - name: Validate archive and source
         shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           test -s mega-arcade-v4.zip
@@ -42,64 +40,19 @@ jobs:
           test -s "$src/vendor/three.min.js"
           test -d "$src/games"
 
-          if [ "$EVENT_NAME" = "push" ]; then
-            python3 - "$src" "$GITHUB_WORKSPACE/mega-arcade-v4.zip" <<'PY'
-          import pathlib
-          import shutil
-          import stat
-          import sys
-          import zipfile
-
-          root = pathlib.Path(sys.argv[1])
-          archive = pathlib.Path(sys.argv[2])
-          bot = root / "bot" / "bot.py"
-          if bot.is_file():
-              text = bot.read_text(encoding="utf-8")
-              old = "14 игр в одном приложении"
-              if old in text:
-                  text = text.replace(old, "15 игр в одном приложении")
-                  bot.write_text(text, encoding="utf-8")
-              if "15 игр в одном приложении" not in text:
-                  raise SystemExit("Bot welcome message does not reflect the 15-game catalog.")
-
-          for cache in root.rglob("__pycache__"):
-              shutil.rmtree(cache)
-          for generated in list(root.rglob("*.pyc")) + list(root.rglob("*.pyo")):
-              generated.unlink()
-
-          temp_archive = archive.with_suffix(".zip.tmp")
-          with zipfile.ZipFile(temp_archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as output:
-              for file in sorted(root.rglob("*")):
-                  if not file.is_file():
-                      continue
-                  relative = file.relative_to(root)
-                  if ".git" in relative.parts or "__pycache__" in relative.parts or file.suffix in {".pyc", ".pyo"}:
-                      continue
-                  info = zipfile.ZipInfo(
-                      "mega-arcade/" + relative.as_posix(),
-                      date_time=(2026, 1, 1, 0, 0, 0),
-                  )
-                  info.compress_type = zipfile.ZIP_DEFLATED
-                  info.external_attr = (stat.S_IFREG | (file.stat().st_mode & 0o777)) << 16
-                  output.writestr(info, file.read_bytes())
-          temp_archive.replace(archive)
-          print("Repacked V4 archive: removed .git/Python cache and corrected the 15-game bot text.")
-          PY
-          else
-            python3 - "$GITHUB_WORKSPACE/mega-arcade-v4.zip" <<'PY'
+          python3 - "$GITHUB_WORKSPACE/mega-arcade-v4.zip" <<'PY'
           import sys
           import zipfile
           with zipfile.ZipFile(sys.argv[1]) as archive:
               names = archive.namelist()
               bad = [name for name in names if "/.git/" in name or "/__pycache__/" in name or name.endswith((".pyc", ".pyo"))]
               if bad:
-                  raise SystemExit("V4 archive still contains generated metadata: " + ", ".join(bad[:10]))
+                  raise SystemExit("V4 archive contains repository metadata or Python cache: " + ", ".join(bad[:10]))
               bot = archive.read("mega-arcade/bot/bot.py").decode("utf-8")
               if "15 игр в одном приложении" not in bot:
-                  raise SystemExit("V4 bot greeting must report 15 games.")
-          print("V4 archive is clean.")
+                  raise SystemExit("V4 bot greeting must report all 15 games.")
+          print("V4 archive is clean and its bot greeting matches the catalog.")
           PY
-          fi
 
           echo "=== JavaScript syntax ==="
           find "$src" -type f -name '*.js' -print0 | xargs -0 -r -n1 node --check
@@ -196,17 +149,3 @@ jobs:
           path: ./_site
           include-hidden-files: true
 
-      - name: Commit cleaned V4 archive
-        if: github.event_name == 'push'
-        shell: bash
-        run: |
-          set -euo pipefail
-          if git diff --quiet -- mega-arcade-v4.zip; then
-            echo "V4 archive is already clean."
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add mega-arcade-v4.zip
-          git commit -m "fix: clean V4 source archive"
-          git push
