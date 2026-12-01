@@ -168,8 +168,8 @@ jobs:
             }
           })().catch(err=>{console.error(err);process.exit(1)});
           JS
-          cd /tmp/browser-tests
-          node smoke.js
+          cd "$GITHUB_WORKSPACE"
+          NODE_PATH=/tmp/browser-tests/node_modules node /tmp/browser-tests/smoke.js
 
       - name: Assemble Pages artifact without deploying
         shell: bash
