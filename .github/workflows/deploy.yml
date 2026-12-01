@@ -29,31 +29,92 @@ jobs:
         with:
           enablement: true
 
-      - name: Prepare MEGA ARCADE V2 site
+      - name: Prepare MEGA ARCADE V4 site
+        shell: bash
         run: |
           set -euo pipefail
+          test -s mega-arcade-v4.zip
+          unzip -tq mega-arcade-v4.zip
+
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT
+          unzip -q mega-arcade-v4.zip -d "$tmp_dir"
+          src="$tmp_dir/mega-arcade"
+
+          test -s "$src/index.html"
+          test -s "$src/app.js"
+          test -s "$src/catalog.js"
+          test -s "$src/config.js"
+          test -s "$src/vendor/three.min.js"
+          test -d "$src/games"
+
           mkdir -p _site
-          cat mega-arcade-v2.bundle.zst.b64.parts/part* | base64 --decode > /tmp/mega-arcade-v2.tar.zst
-          echo "ee3a0b0f17a1f18d5e409595299c162b5ed04d6f1a15fd7679b9d5d4c619a7b6  /tmp/mega-arcade-v2.tar.zst" | sha256sum --check
-          command -v zstd
-          zstd -d -c /tmp/mega-arcade-v2.tar.zst | tar -xf - -C _site
-          mkdir -p _site/vendor
-          curl --fail --location --silent --show-error \
-            https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.min.js \
-            --output _site/vendor/three.min.js
+          cp -a "$src/." _site/
+
+          # Never publish repository metadata or Python bytecode.
+          rm -rf _site/.git _site/.github
+          find _site -type d -name __pycache__ -prune -exec rm -rf {} +
+          find _site -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete
+
+          test ! -e _site/.git
           test -s _site/index.html
-          test -s _site/app.js
           test -s _site/vendor/three.min.js
-          test -d _site/games
+
+          echo "=== JavaScript syntax ==="
+          find _site -type f -name '*.js' -print0 | xargs -0 -r -n1 node --check
+
+          echo "=== Source validation ==="
+          python3 - <<'PY'
+          import ast
+          import pathlib
+          import re
+          import sys
+
+          root = pathlib.Path("_site")
+          catalog = (root / "catalog.js").read_text(encoding="utf-8")
+          ids = re.findall(r"\{\s*id:\s*'([^']+)'\s*,\s*tab:", catalog)
+          if len(ids) != 15 or len(set(ids)) != 15:
+              raise SystemExit(f"Expected 15 unique games in catalog, found {len(ids)}: {ids}")
+
+          for game_id in ids:
+              game_dir = root / "games" / game_id
+              js_file = game_dir / "game.js"
+              if not js_file.is_file() or not (game_dir / "index.html").is_file() or not (game_dir / "style.css").is_file():
+                  raise SystemExit(f"Incomplete game package: {game_id}")
+              js = js_file.read_text(encoding="utf-8")
+              if not re.search(r"var\s+ID\s*=\s*['\"]" + re.escape(game_id) + r"['\"]", js):
+                  raise SystemExit(f"Game module ID mismatch: {game_id}")
+              if "window.Games[ID]" not in js:
+                  raise SystemExit(f"Game module does not register its API: {game_id}")
+
+          bot = root / "bot" / "bot.py"
+          if bot.is_file():
+              ast.parse(bot.read_text(encoding="utf-8"), filename=str(bot))
+
+          missing = []
+          html_files = [root / "index.html", *sorted((root / "games").glob("*/index.html"))]
+          for html in html_files:
+              source = html.read_text(encoding="utf-8")
+              for ref in re.findall(r'(?:src|href)=["\']([^"\']+)["\']', source):
+                  if ref.startswith(("http://", "https://", "data:", "#", "javascript:", "mailto:")):
+                      continue
+                  clean = ref.split("?", 1)[0].split("#", 1)[0]
+                  target = (html.parent / clean).resolve()
+                  if not target.is_file() and not target.is_dir():
+                      missing.append(f"{html.relative_to(root)} -> {ref}")
+          if missing:
+              raise SystemExit("Missing local HTML references:\n" + "\n".join(missing))
+
+          print(f"Validated {len(ids)} game modules and {len(html_files)} HTML entry points.")
+          PY
 
       - name: Upload site
         uses: actions/upload-pages-artifact@v3
         with:
           path: ./_site
-          name: github-pages-${{ github.run_attempt }}
 
       - name: Deploy
         id: deployment
         uses: actions/deploy-pages@v4
         with:
-          artifact_name: github-pages-${{ github.run_attempt }}
+          artifact_name: github-pages
