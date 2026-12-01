@@ -1,0 +1,37 @@
+name: Inspect V4 archive (temporary)
+
+on:
+  push:
+    branches:
+      - inspect/v4-archive
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify and inspect V4 archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s mega-arcade-v4.zip
+          unzip -tq mega-arcade-v4.zip
+          echo "=== ARCHIVE CONTENTS ==="
+          unzip -Z1 mega-arcade-v4.zip | sed -n '1,160p'
+          mkdir -p /tmp/mega-arcade-v4
+          unzip -q mega-arcade-v4.zip -d /tmp/mega-arcade-v4
+          echo "=== EXTRACTED FILES (first 200) ==="
+          find /tmp/mega-arcade-v4 -maxdepth 5 -type f | sort | sed -n '1,200p'
+          echo "=== ROOT CANDIDATES ==="
+          find /tmp/mega-arcade-v4 -maxdepth 5 -type f \( -name index.html -o -name package.json -o -name app.js \) -print
+          echo "=== JAVASCRIPT SYNTAX CHECK ==="
+          if find /tmp/mega-arcade-v4 -type f -name '*.js' -print0 | grep -q .; then
+            find /tmp/mega-arcade-v4 -type f -name '*.js' -print0 | xargs -0 -r -n1 node --check
+          else
+            echo "No JavaScript files found"
+          fi
