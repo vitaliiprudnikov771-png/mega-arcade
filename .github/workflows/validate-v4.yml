@@ -1,0 +1,182 @@
+name: Validate MEGA ARCADE V4
+
+on:
+  push:
+    branches: [fix/deploy-v4]
+    paths:
+      - ".github/workflows/deploy.yml"
+      - ".github/workflows/validate-v4.yml"
+      - "mega-arcade-v4.zip"
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/**"
+      - "mega-arcade-v4.zip"
+
+permissions:
+  contents: write
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate archive and source
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          test -s mega-arcade-v4.zip
+          unzip -tq mega-arcade-v4.zip
+
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT
+          unzip -q mega-arcade-v4.zip -d "$tmp_dir"
+          src="$tmp_dir/mega-arcade"
+          test -s "$src/index.html"
+          test -s "$src/app.js"
+          test -s "$src/catalog.js"
+          test -s "$src/vendor/three.min.js"
+          test -d "$src/games"
+
+          if [ "$EVENT_NAME" = "push" ]; then
+            python3 - "$src" "$GITHUB_WORKSPACE/mega-arcade-v4.zip" <<'PY'
+          import pathlib
+          import shutil
+          import stat
+          import sys
+          import zipfile
+
+          root = pathlib.Path(sys.argv[1])
+          archive = pathlib.Path(sys.argv[2])
+          bot = root / "bot" / "bot.py"
+          if bot.is_file():
+              text = bot.read_text(encoding="utf-8")
+              old = "14 игр в одном приложении"
+              if old in text:
+                  text = text.replace(old, "15 игр в одном приложении")
+                  bot.write_text(text, encoding="utf-8")
+              if "15 игр в одном приложении" not in text:
+                  raise SystemExit("Bot welcome message does not reflect the 15-game catalog.")
+
+          for cache in root.rglob("__pycache__"):
+              shutil.rmtree(cache)
+          for generated in list(root.rglob("*.pyc")) + list(root.rglob("*.pyo")):
+              generated.unlink()
+
+          temp_archive = archive.with_suffix(".zip.tmp")
+          with zipfile.ZipFile(temp_archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as output:
+              for file in sorted(root.rglob("*")):
+                  if not file.is_file():
+                      continue
+                  relative = file.relative_to(root)
+                  if ".git" in relative.parts or "__pycache__" in relative.parts or file.suffix in {".pyc", ".pyo"}:
+                      continue
+                  info = zipfile.ZipInfo(
+                      "mega-arcade/" + relative.as_posix(),
+                      date_time=(2026, 1, 1, 0, 0, 0),
+                  )
+                  info.compress_type = zipfile.ZIP_DEFLATED
+                  info.external_attr = (stat.S_IFREG | (file.stat().st_mode & 0o777)) << 16
+                  output.writestr(info, file.read_bytes())
+          temp_archive.replace(archive)
+          print("Repacked V4 archive: removed .git/Python cache and corrected the 15-game bot text.")
+          PY
+          else
+            python3 - "$GITHUB_WORKSPACE/mega-arcade-v4.zip" <<'PY'
+          import sys
+          import zipfile
+          with zipfile.ZipFile(sys.argv[1]) as archive:
+              names = archive.namelist()
+              bad = [name for name in names if "/.git/" in name or "/__pycache__/" in name or name.endswith((".pyc", ".pyo"))]
+              if bad:
+                  raise SystemExit("V4 archive still contains generated metadata: " + ", ".join(bad[:10]))
+              bot = archive.read("mega-arcade/bot/bot.py").decode("utf-8")
+              if "15 игр в одном приложении" not in bot:
+                  raise SystemExit("V4 bot greeting must report 15 games.")
+          print("V4 archive is clean.")
+          PY
+          fi
+
+          echo "=== JavaScript syntax ==="
+          find "$src" -type f -name '*.js' -print0 | xargs -0 -r -n1 node --check
+
+          echo "=== Game module contract ==="
+          node - "$src" <<'NODE'
+          const fs = require('fs');
+          const path = require('path');
+          const vm = require('vm');
+          const root = process.argv[2];
+          const context = {
+            window: { Games: {}, ARCADE_CONFIG: {}, localStorage: { getItem: () => null, setItem: () => {} } },
+            document: { currentScript: { src: 'https://example.test/games/module/game.js' } },
+            localStorage: { getItem: () => null, setItem: () => {} },
+            console, Math, Date, JSON, Number, String, Array, Object, Map, Set,
+            Uint8Array, Int16Array, Float32Array, Float64Array, Uint32Array,
+            Promise, Error, parseInt, parseFloat, isNaN, Infinity,
+            performance: { now: () => 0 }, requestAnimationFrame: () => 1,
+            cancelAnimationFrame: () => {}, setTimeout: () => 1, clearTimeout: () => {},
+            setInterval: () => 1, clearInterval: () => {}, URL
+          };
+          vm.createContext(context);
+          const catalogPath = path.join(root, 'catalog.js');
+          vm.runInContext(fs.readFileSync(catalogPath, 'utf8'), context, { filename: catalogPath });
+          const source = fs.readFileSync(catalogPath, 'utf8');
+          const ids = [...source.matchAll(/\{\s*id:\s*'([^']+)'\s*,\s*tab:/g)].map(match => match[1]);
+          if (ids.length !== 15 || new Set(ids).size !== 15) throw new Error('Expected exactly 15 unique games.');
+          for (const id of ids) {
+            const file = path.join(root, 'games', id, 'game.js');
+            if (!fs.existsSync(file)) throw new Error('Missing game module: ' + id);
+            vm.runInContext(fs.readFileSync(file, 'utf8'), context, { filename: file });
+            const api = context.window.Games[id];
+            const methods = ['init', 'pause', 'resume', 'restart', 'destroy'];
+            if (!api || methods.some(method => typeof api[method] !== 'function')) {
+              throw new Error('Invalid game API contract: ' + id);
+            }
+          }
+          console.log('Registered and verified all ' + ids.length + ' game modules.');
+          NODE
+
+          echo "=== HTML and Python checks ==="
+          python3 - "$src" <<'PY'
+          import ast
+          import pathlib
+          import re
+          import sys
+          root = pathlib.Path(sys.argv[1])
+          missing = []
+          html_files = [root / "index.html", *sorted((root / "games").glob("*/index.html"))]
+          for html in html_files:
+              source = html.read_text(encoding="utf-8")
+              for ref in re.findall(r'(?:src|href)=["\']([^"\']+)["\']', source):
+                  if ref.startswith(("http://", "https://", "data:", "#", "javascript:", "mailto:")):
+                      continue
+                  clean = ref.split("?", 1)[0].split("#", 1)[0]
+                  target = (html.parent / clean).resolve()
+                  if not target.is_file() and not target.is_dir():
+                      missing.append(f"{html.relative_to(root)} -> {ref}")
+          if missing:
+              raise SystemExit("Missing local HTML references:\n" + "\n".join(missing))
+          bot = root / "bot" / "bot.py"
+          if bot.is_file():
+              ast.parse(bot.read_text(encoding="utf-8"), filename=str(bot))
+          print(f"Checked {len(html_files)} HTML entry points and bot Python syntax.")
+          PY
+
+      - name: Commit cleaned V4 archive
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- mega-arcade-v4.zip; then
+            echo "V4 archive is already clean."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add mega-arcade-v4.zip
+          git commit -m "fix: clean V4 source archive"
+          git push
