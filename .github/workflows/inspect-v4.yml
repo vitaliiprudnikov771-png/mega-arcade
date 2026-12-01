@@ -21,17 +21,43 @@ jobs:
           set -euo pipefail
           test -s mega-arcade-v4.zip
           unzip -tq mega-arcade-v4.zip
-          echo "=== ARCHIVE CONTENTS ==="
-          unzip -Z1 mega-arcade-v4.zip | sed -n '1,160p'
           mkdir -p /tmp/mega-arcade-v4
           unzip -q mega-arcade-v4.zip -d /tmp/mega-arcade-v4
-          echo "=== EXTRACTED FILES (first 200) ==="
-          find /tmp/mega-arcade-v4 -maxdepth 5 -type f | sort | sed -n '1,200p'
-          echo "=== ROOT CANDIDATES ==="
-          find /tmp/mega-arcade-v4 -maxdepth 5 -type f \( -name index.html -o -name package.json -o -name app.js \) -print
+          SRC=/tmp/mega-arcade-v4/mega-arcade
+          test -s "$SRC/index.html"
+          test -s "$SRC/app.js"
+          test -d "$SRC/games"
+          echo "=== V4 ROOT FILES ==="
+          find "$SRC" -maxdepth 2 -type f ! -path '*/.git/*' | sed "s#^$SRC/##" | sort | sed -n '1,160p'
+          echo "=== GAME MODULES ==="
+          find "$SRC/games" -mindepth 1 -maxdepth 2 -type f ! -path '*/.git/*' | sed "s#^$SRC/##" | sort | sed -n '1,220p'
           echo "=== JAVASCRIPT SYNTAX CHECK ==="
-          if find /tmp/mega-arcade-v4 -type f -name '*.js' -print0 | grep -q .; then
-            find /tmp/mega-arcade-v4 -type f -name '*.js' -print0 | xargs -0 -r -n1 node --check
-          else
-            echo "No JavaScript files found"
-          fi
+          find "$SRC" -type f -name '*.js' ! -path '*/.git/*' -print0 | xargs -0 -r -n1 node --check
+          echo "=== LOCAL REFERENCE CHECK ==="
+          python3 - "$SRC" <<'PY'
+          import pathlib, re, sys
+          root = pathlib.Path(sys.argv[1])
+          html_files = [root / "index.html", *root.glob("games/*/index.html")]
+          missing = []
+          for html in html_files:
+              data = html.read_text(encoding="utf-8")
+              for ref in re.findall(r'(?:src|href)=[\"\']([^\"\']+)[\"\']', data):
+                  if ref.startswith(("http://", "https://", "data:", "#", "javascript:", "mailto:")):
+                      continue
+                  target = (html.parent / ref.split("?", 1)[0].split("#", 1)[0]).resolve()
+                  if not target.is_file() and not target.is_dir():
+                      missing.append(f"{html.relative_to(root)} -> {ref}")
+          if missing:
+              print("\\n".join(missing))
+              sys.exit(1)
+          print(f"Checked {len(html_files)} HTML entry points: no missing local src/href targets.")
+          PY
+          tar --exclude=.git -czf /tmp/mega-arcade-v4-source.tar.gz -C "$SRC" .
+
+      - name: Upload source snapshot for review
+        uses: actions/upload-artifact@v4
+        with:
+          name: v4-source-inspection
+          path: /tmp/mega-arcade-v4-source.tar.gz
+          if-no-files-found: error
+          retention-days: 1
