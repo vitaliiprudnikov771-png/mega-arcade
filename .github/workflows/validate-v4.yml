@@ -123,6 +123,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          python3 - <<'PY'
+          import pathlib, shutil, zipfile
+          target = pathlib.Path('_smoke_site')
+          if target.exists(): shutil.rmtree(target)
+          target.mkdir()
+          with zipfile.ZipFile('mega-arcade-v4.zip') as archive:
+              archive.extractall(target)
+          PY
           node <<'NODE'
           const fs = require('fs');
           const vm = require('vm');
