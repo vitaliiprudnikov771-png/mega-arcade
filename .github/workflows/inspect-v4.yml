@@ -14,28 +14,42 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Print source excerpts (read-only)
+      - name: Inspect particle pools, bot inline support and renderers
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import zipfile
+          import re, zipfile
           z = zipfile.ZipFile("mega-arcade-v4.zip")
-          def show(name, start=1, end=None):
+          def show(name, start, end):
               lines = z.read(name).decode("utf-8").splitlines()
-              end = end or len(lines)
               print(f"\n===== {name}:{start}-{end} =====")
               for i in range(start-1, min(end, len(lines))):
                   print(f"{i+1}: {lines[i]}")
-          show("mega-arcade/share.js")
-          show("mega-arcade/config.js")
-          for name, ranges in {
-              "mega-arcade/games/drift/game.js": [(1,90),(205,285),(630,665),(705,735)],
-              "mega-arcade/games/skyjumper/game.js": [(1,75),(120,180),(750,830)],
-              "mega-arcade/games/basement/game.js": [(150,190),(1010,1085),(1785,1835)]
-          }.items():
-              for start, end in ranges:
-                  show(name, start, end)
-          print("\n===== REQUIREMENTS =====")
-          show("mega-arcade/bot/requirements.txt")
+          show("mega-arcade/games/drift/game.js", 205, 285)
+          show("mega-arcade/games/drift/game.js", 705, 735)
+          show("mega-arcade/games/skyjumper/game.js", 120, 185)
+          show("mega-arcade/games/skyjumper/game.js", 815, 827)
+          show("mega-arcade/games/basement/game.js", 680, 770)
+          show("mega-arcade/games/basement/game.js", 1040, 1065)
+          show("mega-arcade/games/basement/game.js", 1790, 1815)
+          print("\n===== ALL DPR REFERENCES =====")
+          for name in z.namelist():
+              if name.startswith("mega-arcade/") and name.endswith(".js"):
+                  for i,line in enumerate(z.read(name).decode("utf-8", "replace").splitlines(),1):
+                      if "devicePixelRatio" in line or "setPixelRatio" in line or "shadowMap" in line:
+                          print(f"{name}:{i}: {line}")
+          print("\n===== BOT INLINE / WEBHOOK HANDLERS =====")
+          name = "mega-arcade/bot/bot.py"
+          lines = z.read(name).decode("utf-8").splitlines()
+          pat = re.compile(r"InlineQuery|inline_query|inline\(|BOT_USERNAME|WEBAPP_URL|APP_SHORT_NAME|PUBLIC_URL|WEBHOOK_SECRET|setWebhook|webhook|startapp|aiogram", re.I)
+          hits = [i for i,line in enumerate(lines) if pat.search(line)]
+          seen=set()
+          for i in hits:
+              for j in range(max(0,i-3),min(len(lines),i+4)):
+                  if j not in seen:
+                      print(f"{j+1}: {lines[j]}")
+                      seen.add(j)
+          print("\n===== BOT REQUIREMENTS =====")
+          print(z.read("mega-arcade/bot/requirements.txt").decode("utf-8"))
           PY
