@@ -33,8 +33,9 @@ jobs:
           for info, data in items:
               if info.filename == target:
                   text = data.decode("utf-8")
-                  import re
-              text2, n = re.subn(r"botUsername\s*:\s*['""]['""]", "botUsername: 'SupersabeGame'", text, count=1)
+                  text2 = text.replace("botUsername: '',", "botUsername: 'SupersabeGame',", 1)
+                  if text2 == text:
+                      raise SystemExit("Empty botUsername setting not found")
                   if n != 1:
                       raise SystemExit("Expected empty botUsername setting was not found; archive left unchanged")
                   data = text2.encode("utf-8")
