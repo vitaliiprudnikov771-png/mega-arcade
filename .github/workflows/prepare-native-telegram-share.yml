@@ -1,0 +1,172 @@
+name: Prepare native Telegram share
+on:
+  push:
+    branches:
+      - fix/native-telegram-share
+permissions:
+  contents: write
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+      - name: Patch the archived Mini App source
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          import difflib
+          import os
+
+          archive_path = Path("mega-arcade-v4.zip")
+          with ZipFile(archive_path, "r") as src:
+              items = [(info, src.read(info.filename)) for info in src.infolist()]
+
+          changed = {}
+          updated = []
+          for info, raw in items:
+              name = info.filename
+              if name == "mega-arcade/config.js":
+                  before = raw.decode("utf-8")
+                  after = before.replace(
+                      "useInlineShare: false // Telegram chat picker via switchInlineQuery; enable /setinline in BotFather.",
+                      "useInlineShare: false // Static sharing uses t.me/share/url; no inline bot backend is required."
+                  )
+                  if after == before:
+                      raise SystemExit("Expected config.js comment not found; refusing to patch a different version.")
+                  changed[name] = (before, after)
+                  raw = after.encode("utf-8")
+              elif name == "mega-arcade/share.js":
+                  before = raw.decode("utf-8")
+                  old = "    share: function (id, score) {"
+                  start = before.find(old)
+                  end_marker = "\n\n    button: function (id, score) {"
+                  end = before.find(end_marker, start)
+                  if start < 0 or end < 0:
+                      raise SystemExit("Could not locate ArcadeShare.share implementation.")
+                  body = before[start:end]
+                  new = """    share: shareGame,"""
+                  after = before[:start] + new + before[end:]
+
+                  insert_at = after.find("  var API = {")
+                  if insert_at < 0:
+                      raise SystemExit("Could not locate ArcadeShare API object.")
+                  helper = r'''
+                  function shareGame(gameId, score) {
+                    var link = API.link(gameId, score), text = API.text(gameId, score), t = tg();
+                    if (window.Achievements) window.Achievements.add('share.count', 1);
+                    if (cfg().useInlineShare && t && typeof t.switchInlineQuery === 'function') {
+                      // Optional legacy path. It stays disabled in config when no inline bot backend is running.
+                      try { t.switchInlineQuery(API.param(gameId, score), ['users', 'groups']); return; } catch (e) { /* fall through */ }
+                    }
+                    if (!link) {
+                      toast('Укажи botUsername в config.js (без @), чтобы создать ссылку Mini App.');
+                      return;
+                    }
+                    var shareUrl = 'https://t.me/share/url?url=' + encodeURIComponent(link) + '&text=' + encodeURIComponent(text);
+                    if (t && typeof t.openTelegramLink === 'function') {
+                      try { t.openTelegramLink(shareUrl); return; } catch (e) { /* fall through */ }
+                    }
+                    if (navigator.share) {
+                      navigator.share({ title: 'MEGA ARCADE', text: text, url: link }).catch(function () { /* cancelled */ });
+                      return;
+                    }
+                    var full = text + ' ' + link;
+                    if (navigator.clipboard && navigator.clipboard.writeText) {
+                      navigator.clipboard.writeText(full).then(function () { toast('Ссылка скопирована'); }, function () { toast(full); });
+                    } else {
+                      toast('Ссылка: ' + full);
+                    }
+                  }
+
+          '''
+                  helper = "\n".join(line[2:] if line.startswith("  ") else line for line in helper.splitlines()) + "\n"
+                  after = after[:insert_at] + helper + after[insert_at:]
+                  # Add the trophy to the share text while retaining the current player's display name and game metadata.
+                  before_text = "return who + ' набрал ' + score + (m.unit ? ' ' + m.unit : '') + ' в ' + m.title + ' (MEGA ARCADE). Сможешь больше?';"
+                  after_text = "return '🏆 ' + who + ' набрал ' + score + (m.unit ? ' ' + m.unit : '') + ' в ' + m.title + ' (MEGA ARCADE). Сможешь больше?';"
+                  if before_text not in after:
+                      raise SystemExit("Expected share text template not found.")
+                  after = after.replace(before_text, after_text, 1)
+                  changed[name] = (before, after)
+                  raw = after.encode("utf-8")
+              updated.append((info, raw))
+
+          temp = archive_path.with_suffix(".zip.tmp")
+          with ZipFile(temp, "w") as dst:
+              for info, raw in updated:
+                  dst.writestr(info, raw)
+          os.replace(temp, archive_path)
+
+          for name, (before, after) in changed.items():
+              print(f"===== DIFF: {name} =====")
+              print("".join(difflib.unified_diff(before.splitlines(True), after.splitlines(True), fromfile=name + ".before", tofile=name + ".after")))
+          print("Patched archive:", archive_path.stat().st_size, "bytes")
+          PY
+      - name: Validate syntax and native Telegram share behavior
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT
+          unzip -q mega-arcade-v4.zip -d "$tmp_dir"
+          src="$tmp_dir/mega-arcade"
+          node --check "$src/share.js"
+          node <<'NODE'
+          const fs = require('fs');
+          const vm = require('vm');
+          let opened = '';
+          let inlineCalled = false;
+          let sendDataCalled = false;
+          const webApp = {
+            openTelegramLink(url) { opened = url; },
+            switchInlineQuery() { inlineCalled = true; },
+            sendData() { sendDataCalled = true; }
+          };
+          const context = {
+            window: {
+              ARCADE_CONFIG: {
+                botUsername: 'DemoArcadeBot',
+                appShortName: 'play',
+                apiUrl: '',
+                useSendData: false,
+                useInlineShare: false
+              },
+              ARCADE_CATALOG: [{ id: 'drift', title: 'Neon Drift', unit: 'points' }],
+              Telegram: { WebApp: webApp }
+            },
+            document: {},
+            navigator: {},
+            console,
+            URLSearchParams,
+            encodeURIComponent,
+            Math, Date, JSON, Number, String, Array, Object
+          };
+          vm.createContext(context);
+          vm.runInContext(fs.readFileSync(process.env.SHARE_JS || process.argv[2] || '$src/share.js', 'utf8'), context);
+          const api = context.window.ArcadeShare;
+          const expected = 'https://t.me/DemoArcadeBot/play?startapp=g_drift_2400';
+          if (api.link('drift', 2400) !== expected) throw new Error('Mini App deep link mismatch.');
+          api.share('drift', 2400);
+          if (!opened.startsWith('https://t.me/share/url?')) throw new Error('Telegram share chooser URL was not opened.');
+          const parsed = new URL(opened);
+          if (parsed.searchParams.get('url') !== expected) throw new Error('Share chooser contains the wrong Mini App URL.');
+          const message = parsed.searchParams.get('text') || '';
+          if (!message.includes('2400') || !message.includes('Neon Drift')) throw new Error('Prefilled message is missing the score or game name.');
+          if (inlineCalled || sendDataCalled) throw new Error('Static share must not invoke inline mode or sendData.');
+          console.log('Native Telegram share contract passed:', expected);
+          NODE
+      - name: Commit patched archive and remove one-time workflow
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          rm -f .github/workflows/prepare-native-telegram-share.yml
+          git add mega-arcade-v4.zip
+          git add -u .github/workflows/prepare-native-telegram-share.yml
+          git commit -m "Fix native Telegram Mini App sharing"
+          git push origin HEAD:fix/native-telegram-share
