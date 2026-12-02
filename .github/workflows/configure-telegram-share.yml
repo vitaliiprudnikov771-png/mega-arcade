@@ -3,7 +3,7 @@ name: Configure Telegram share target
 on:
   push:
     branches:
-      - fix/configure-telegram-chat-picker
+      - main
     paths:
       - ".github/workflows/configure-telegram-share.yml"
 
@@ -34,7 +34,7 @@ jobs:
               if info.filename == target:
                   text = data.decode("utf-8")
                   import re
-                  text2, n = re.subn(r"botUsername\\s*:\\s*['\"]['\"]", "botUsername: 'SupersabeGame'", text, count=1)
+              text2, n = re.subn(r"botUsername\s*:\s*['""]['""]", "botUsername: 'SupersabeGame'", text, count=1)
                   if n != 1:
                       raise SystemExit("Expected empty botUsername setting was not found; archive left unchanged")
                   data = text2.encode("utf-8")
@@ -58,6 +58,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add mega-arcade-v4.zip
+          git rm .github/workflows/configure-telegram-share.yml
           git commit -m "Configure Telegram Mini App bot username"
           git push
 
