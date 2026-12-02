@@ -1,0 +1,35 @@
+name: Export MEGA ARCADE launch source
+
+on:
+  push:
+    branches:
+      - chore/export-launch-source
+
+permissions:
+  contents: write
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Export launch-related source
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/arcade-source
+          unzip -q mega-arcade-v4.zip -d /tmp/arcade-source
+          src=/tmp/arcade-source/mega-arcade
+          mkdir -p exported-source
+          cp "$src/config.js" exported-source/
+          cp "$src/app.js" exported-source/
+          cp "$src/catalog.js" exported-source/
+          cp "$src/index.html" exported-source/
+          cp "$src/share.js" exported-source/share-archive.js
+          find "$src" -maxdepth 2 -type f -name '*.js' -exec cp --parents {} exported-source/ \;
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c export/launch-source
+          git add exported-source
+          git commit -m "chore: export launch source for review"
+          git push origin export/launch-source
