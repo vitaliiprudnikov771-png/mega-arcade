@@ -1,0 +1,39 @@
+name: Inspect MEGA ARCADE share source
+
+on:
+  push:
+    branches:
+      - chore/inspect-inline-share-source
+
+permissions:
+  contents: write
+
+jobs:
+  export-source:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Extract exact application files
+        shell: bash
+        run: |
+          set -euo pipefail
+          unzip -p mega-arcade-v4.zip mega-arcade/config.js > /tmp/config.js
+          unzip -p mega-arcade-v4.zip mega-arcade/share.js > /tmp/share.js
+          test -s /tmp/config.js
+          test -s /tmp/share.js
+          mkdir -p inspected-source
+          cp /tmp/config.js inspected-source/config.js
+          cp /tmp/share.js inspected-source/share.js
+
+      - name: Publish inspection snapshot to a separate branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c inspect/arcade-share-source
+          git add inspected-source/config.js inspected-source/share.js
+          git commit -m "chore: export arcade share source for review"
+          git push origin inspect/arcade-share-source
