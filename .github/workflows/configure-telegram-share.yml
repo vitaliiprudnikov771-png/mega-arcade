@@ -60,3 +60,5 @@ jobs:
           git add mega-arcade-v4.zip
           git commit -m "Configure Telegram Mini App bot username"
           git push
+
+# Trigger archive configuration job
