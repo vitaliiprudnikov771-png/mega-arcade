@@ -25,3 +25,5 @@ jobs:
           unzip -p mega-arcade-v4.zip mega-arcade/config.js
 
 # Trigger inspection run
+
+# Re-trigger after enabling workflow on default branch
