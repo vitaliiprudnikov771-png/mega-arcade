@@ -70,9 +70,9 @@ def build_result_text(game_id: str, score: int, player_name: str = "Игрок")
     name = " ".join(player_name.split())[:64] or "Игрок"
     if score > 0:
         return (
-            f"🏆 {name} бросает тебе вызов!\\n"
-            f"🎮 Игра: «{title}»\\n"
-            f"⭐ Рекорд: {score}\\n\\n"
+            f"🏆 {name} бросает тебе вызов!\n"
+            f"🎮 Игра: «{title}»\n"
+            f"⭐ Рекорд: {score}\n\n"
             "Сможешь побить результат?"
         )
     return f"🎮 {name} приглашает тебя сыграть в «{title}» в MEGA ARCADE!"
