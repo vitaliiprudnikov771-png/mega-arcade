@@ -1,0 +1,64 @@
+name: Configure Telegram share target
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/configure-telegram-share.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  configure:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure bot username in V4 archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from zipfile import ZipFile, ZIP_DEFLATED
+          from pathlib import Path
+          import tempfile, os
+
+          archive = Path("mega-arcade-v4.zip")
+          with ZipFile(archive, "r") as src:
+              items = [(i, src.read(i.filename)) for i in src.infolist()]
+          target = "mega-arcade/config.js"
+          found = False
+          output = []
+          for info, data in items:
+              if info.filename == target:
+                  text = data.decode("utf-8")
+                  text2 = text.replace("botUsername: '',", "botUsername: 'SupersabeGame',", 1)
+                  if text2 == text:
+                      raise SystemExit("Empty botUsername setting not found")
+                  data = text2.encode("utf-8")
+                  found = True
+              output.append((info, data))
+          if not found:
+              raise SystemExit(f"{target} not found in archive")
+          tmp = archive.with_suffix(".tmp")
+          with ZipFile(tmp, "w", ZIP_DEFLATED) as dst:
+              for info, data in output:
+                  dst.writestr(info, data)
+          os.replace(tmp, archive)
+          with ZipFile(archive) as check:
+              config = check.read(target).decode("utf-8")
+              assert "botUsername: 'SupersabeGame'" in config
+              assert check.testzip() is None
+          print("Configured @SupersabeGame; ZIP integrity passed.")
+          PY
+      - name: Commit updated archive
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add mega-arcade-v4.zip
+          git rm .github/workflows/configure-telegram-share.yml
+          git commit -m "Configure Telegram Mini App bot username"
+          git push
+
+# Trigger archive configuration job
