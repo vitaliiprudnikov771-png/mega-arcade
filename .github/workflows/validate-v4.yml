@@ -7,11 +7,13 @@ on:
       - ".github/workflows/deploy.yml"
       - ".github/workflows/validate-v4.yml"
       - "mega-arcade-v4.zip"
+      - "source-overrides/**"
   pull_request:
     branches: [main]
     paths:
       - ".github/workflows/**"
       - "mega-arcade-v4.zip"
+      - "source-overrides/**"
 
 permissions:
   contents: read
@@ -39,6 +41,8 @@ jobs:
           test -s "$src/catalog.js"
           test -s "$src/vendor/three.min.js"
           test -d "$src/games"
+          test -s "$src/share.js"
+          cp "$GITHUB_WORKSPACE/source-overrides/share.js" "$src/share.js"
 
           python3 - "$GITHUB_WORKSPACE/mega-arcade-v4.zip" <<'PY'
           import sys
@@ -119,50 +123,25 @@ jobs:
           print(f"Checked {len(html_files)} HTML entry points and bot Python syntax.")
           PY
 
-      - name: Verify Telegram share deep-link and inline picker contract
+      - name: Prepare native Telegram share smoke test
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import pathlib, shutil, zipfile
+          import pathlib
+          import shutil
+          import zipfile
+
           target = pathlib.Path('_smoke_site')
-          if target.exists(): shutil.rmtree(target)
+          if target.exists():
+              shutil.rmtree(target)
           target.mkdir()
           with zipfile.ZipFile('mega-arcade-v4.zip') as archive:
               archive.extractall(target)
           PY
-          node <<'NODE'
-          const fs = require('fs');
-          const vm = require('vm');
-          let selected = null;
-          const webApp = {
-            switchInlineQuery(query, targets) { selected = { query, targets }; }
-          };
-          const context = {
-            window: {
-              ARCADE_CONFIG: { botUsername: 'DemoArcadeBot', appShortName: 'play', useInlineShare: true },
-              ARCADE_CATALOG: [],
-              Telegram: { WebApp: webApp }
-            },
-            document: {},
-            navigator: {},
-            console,
-            URLSearchParams,
-            encodeURIComponent,
-            Math, Date, JSON, Number, String, Array, Object
-          };
-          vm.createContext(context);
-          vm.runInContext(fs.readFileSync('_smoke_site/mega-arcade/share.js', 'utf8'), context);
-          const api = context.window.ArcadeShare;
-          const expected = 'https://t.me/DemoArcadeBot/play?startapp=g_drift_250';
-          if (api.link('drift', 250) !== expected) throw new Error('Mini App deep link does not use t.me bot/app URL.');
-          api.share('drift', 250);
-          if (!selected || selected.query !== 'g_drift_250') throw new Error('Inline share did not open with the expected challenge parameter.');
-          if (JSON.stringify(selected.targets) !== JSON.stringify(['users', 'groups'])) throw new Error('Inline share target list is incorrect.');
-          context.window.ARCADE_CONFIG.botUsername = '';
-          if (api.link('drift', 250) !== '') throw new Error('Missing username must not fall back to GitHub Pages.');
-          console.log('Telegram deep link and InlineQuery picker contract passed.');
-          NODE
+          test -s _smoke_site/mega-arcade/config.js
+          test -s _smoke_site/mega-arcade/share.js
+          cp source-overrides/share.js _smoke_site/mega-arcade/share.js
 
       - name: Verify native Telegram share sheet contract
         shell: bash
@@ -171,6 +150,8 @@ jobs:
           node <<'NODE'
           const fs = require('fs');
           const vm = require('vm');
+          const shareSource = fs.readFileSync('_smoke_site/mega-arcade/share.js', 'utf8');
+          if (shareSource.includes('switchInlineQuery')) throw new Error('share.js must not contain InlineQuery APIs.');
           let opened = '';
           let inlineCalled = false;
           let sendDataCalled = false;
@@ -189,6 +170,7 @@ jobs:
             navigator: {},
             console,
             URLSearchParams,
+            URL,
             encodeURIComponent,
             Math, Date, JSON, Number, String, Array, Object
           };
@@ -205,6 +187,7 @@ jobs:
           const api = context.window.ArcadeShare;
           const expected = 'https://t.me/SupersabeGame/play?startapp=g_drift_2400';
           if (api.link('drift', 2400) !== expected) throw new Error('Mini App deep link mismatch.');
+          if (cfg.useInlineShare !== false) throw new Error('Inline share must remain disabled.');
           api.share('drift', 2400);
           if (!opened.startsWith('https://t.me/share/url?')) throw new Error('Telegram share chooser URL was not opened.');
           const parsed = new URL(opened);
@@ -223,6 +206,7 @@ jobs:
           trap 'rm -rf "$tmp_dir"' EXIT
           unzip -q mega-arcade-v4.zip -d "$tmp_dir"
           src="$tmp_dir/mega-arcade"
+          cp source-overrides/share.js "$src/share.js"
           mkdir -p _site
           cp -a "$src/." _site/
           rm -rf _site/.git _site/.github

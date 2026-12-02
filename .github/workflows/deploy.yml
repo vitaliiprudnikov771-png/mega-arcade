@@ -48,38 +48,38 @@ jobs:
           test -s "$src/vendor/three.min.js"
           test -d "$src/games"
 
-          echo "=== Enable Telegram inline sharing ==="
-          MEGA_ARCADE_SOURCE="$src" python3 - <<'PY'
-          import os
+          echo "=== Apply native Telegram share implementation ==="
+          test -s "$src/share.js"
+          test -s "$GITHUB_WORKSPACE/source-overrides/share.js"
+          cp "$GITHUB_WORKSPACE/source-overrides/share.js" "$src/share.js"
+
+          python3 - "$src" <<'PY'
           import pathlib
           import re
+          import sys
 
-          source = pathlib.Path(os.environ["MEGA_ARCADE_SOURCE"])
-          config_path = source / "config.js"
-          config = config_path.read_text(encoding="utf-8")
-          config, changed = re.subn(
-              r"(\buseInlineShare\s*:\s*)false\b",
-              r"\g<1>true",
-              config,
-              count=1,
+          source = pathlib.Path(sys.argv[1])
+          config = (source / "config.js").read_text(encoding="utf-8")
+          share = (source / "share.js").read_text(encoding="utf-8")
+
+          if not re.search(r"\buseInlineShare\s*:\s*false\b", config):
+              raise SystemExit("config.js must keep useInlineShare: false")
+
+          required = (
+              "function shareGame(gameId, score)",
+              "API.link(gameId, score)",
+              "API.text(gameId, score)",
+              "https://t.me/share/url?",
+              "openTelegramLink",
+              "window.open(shareUrl",
           )
-          if changed == 1:
-              config_path.write_text(config, encoding="utf-8")
-          elif not re.search(r"\buseInlineShare\s*:\s*true\b", config):
-              raise SystemExit("config.js does not contain a useInlineShare boolean")
+          missing = [item for item in required if item not in share]
+          if missing:
+              raise SystemExit("Native share implementation is incomplete: " + ", ".join(missing))
+          if "switchInlineQuery" in share:
+              raise SystemExit("Inline sharing must not exist in the deployed share.js")
 
-          share_path = source / "share.js"
-          if not share_path.is_file():
-              raise SystemExit("share.js is missing from the game archive")
-          share = share_path.read_text(encoding="utf-8")
-          if not re.search(r"cfg\(\)\.useInlineShare\s*&&", share):
-              raise SystemExit("share.js does not gate inline sharing with useInlineShare")
-          if not re.search(
-              r"switchInlineQuery\(\s*API\.param\(gameId,\s*score\)\s*,\s*\[\s*['\"]users['\"]\s*,\s*['\"]groups['\"]\s*\]\s*\)",
-              share,
-          ):
-              raise SystemExit("share.js must pass API.param(gameId, score) to switchInlineQuery")
-          print("Inline sharing config and query contract validated.")
+          print("Native Telegram sharing validated; InlineQuery is disabled.")
           PY
 
           mkdir -p _site
