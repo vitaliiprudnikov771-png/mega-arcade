@@ -164,6 +164,57 @@ jobs:
           console.log('Telegram deep link and InlineQuery picker contract passed.');
           NODE
 
+      - name: Verify native Telegram share sheet contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const fs = require('fs');
+          const vm = require('vm');
+          let opened = '';
+          let inlineCalled = false;
+          let sendDataCalled = false;
+          const context = {
+            window: {
+              ARCADE_CATALOG: [{ id: 'drift', title: 'Neon Drift', unit: 'points' }],
+              Telegram: {
+                WebApp: {
+                  openTelegramLink(url) { opened = url; },
+                  switchInlineQuery() { inlineCalled = true; },
+                  sendData() { sendDataCalled = true; }
+                }
+              }
+            },
+            document: {},
+            navigator: {},
+            console,
+            URLSearchParams,
+            encodeURIComponent,
+            Math, Date, JSON, Number, String, Array, Object
+          };
+          vm.createContext(context);
+          vm.runInContext(fs.readFileSync('_smoke_site/mega-arcade/config.js', 'utf8'), context);
+          const cfg = context.window.ARCADE_CONFIG;
+          if (cfg.botUsername !== 'SupersabeGame' || cfg.appShortName !== 'play') {
+            throw new Error('Production Telegram bot/app configuration is incorrect.');
+          }
+          if (cfg.apiUrl !== '' || cfg.useInlineShare !== false) {
+            throw new Error('Static sharing must not depend on a backend or inline mode.');
+          }
+          vm.runInContext(fs.readFileSync('_smoke_site/mega-arcade/share.js', 'utf8'), context);
+          const api = context.window.ArcadeShare;
+          const expected = 'https://t.me/SupersabeGame/play?startapp=g_drift_2400';
+          if (api.link('drift', 2400) !== expected) throw new Error('Mini App deep link mismatch.');
+          api.share('drift', 2400);
+          if (!opened.startsWith('https://t.me/share/url?')) throw new Error('Telegram share chooser URL was not opened.');
+          const parsed = new URL(opened);
+          if (parsed.searchParams.get('url') !== expected) throw new Error('Share chooser contains the wrong Mini App URL.');
+          const message = parsed.searchParams.get('text') || '';
+          if (!message.includes('2400') || !message.includes('Neon Drift')) throw new Error('Prefilled message is missing the score or game name.');
+          if (inlineCalled || sendDataCalled) throw new Error('Static sharing invoked inline mode or sendData.');
+          console.log('Native Telegram share contract passed:', expected);
+          NODE
+
       - name: Assemble Pages artifact without deploying
         shell: bash
         run: |
