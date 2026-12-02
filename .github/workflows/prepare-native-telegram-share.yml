@@ -115,7 +115,7 @@ jobs:
           unzip -q mega-arcade-v4.zip -d "$tmp_dir"
           src="$tmp_dir/mega-arcade"
           node --check "$src/share.js"
-          node <<'NODE'
+          SHARE_JS="$src/share.js" node <<'NODE'
           const fs = require('fs');
           const vm = require('vm');
           let opened = '';
@@ -146,7 +146,7 @@ jobs:
             Math, Date, JSON, Number, String, Array, Object
           };
           vm.createContext(context);
-          vm.runInContext(fs.readFileSync(process.env.SHARE_JS || process.argv[2] || '$src/share.js', 'utf8'), context);
+          vm.runInContext(fs.readFileSync(process.env.SHARE_JS, 'utf8'), context);
           const api = context.window.ArcadeShare;
           const expected = 'https://t.me/DemoArcadeBot/play?startapp=g_drift_2400';
           if (api.link('drift', 2400) !== expected) throw new Error('Mini App deep link mismatch.');
