@@ -42,7 +42,7 @@ jobs:
               if info.filename == "mega-arcade/config.js":
                   text = payload.decode("utf-8")
                   text, host_count = re.subn(
-                      r"apiUrl:\s*['\"]https://mega-arcade-bot\\.onrender\\.com/?['\"]",
+                      r"apiUrl:\s*['\"]https://mega-arcade-bot\.onrender\.com/?['\"]",
                       "apiUrl: ''",
                       text,
                       count=1,
