@@ -40,7 +40,7 @@ class InlinePayloadTests(unittest.TestCase):
     def test_result_text_personalizes_sender_and_uses_multiline_message(self):
         message = build_result_text("drift", 2400, "Alex")
         self.assertIn("Alex бросает тебе вызов!", message)
-        self.assertIn("\\n🎮 Игра:", message)
+        self.assertIn("\n🎮 Игра:", message)
         self.assertIn("⭐ Рекорд: 2400", message)
 
     def test_result_text_collapses_sender_whitespace(self):
