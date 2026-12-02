@@ -85,6 +85,55 @@ jobs:
           mkdir -p _site
           cp -a "$src/." _site/
 
+          echo "=== Add Telegram Mini App deep-link auto-launch ==="
+          cat > _site/deep-link.js <<'JS'
+          (function () {
+            'use strict';
+            var tg = window.Telegram && window.Telegram.WebApp;
+            var raw = tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param;
+            if (!raw) return;
+
+            var match = /^g_([a-z0-9_-]+)_([0-9]{1,15})$/.exec(raw) ||
+                        /^game_([a-z0-9_-]+)$/.exec(raw);
+            if (!match) return;
+
+            var gameId = match[1];
+            var score = raw.indexOf('g_') === 0 && match[2] ? Number(match[2]) : 0;
+            var attempts = 0;
+            function launch() {
+              var card = document.querySelector('[data-id="' + gameId + '"]');
+              if (card) {
+                try {
+                  sessionStorage.setItem('arcade.challenge', JSON.stringify({
+                    gameId: gameId,
+                    score: score
+                  }));
+                } catch (e) {}
+                card.click();
+                return;
+              }
+              attempts += 1;
+              if (attempts < 40) window.setTimeout(launch, 100);
+              else if (window.console) console.warn('MEGA ARCADE: deep-link game not found:', gameId);
+            }
+            if (document.readyState === 'loading') {
+              document.addEventListener('DOMContentLoaded', launch, { once: true });
+            } else {
+              launch();
+            }
+          })();
+          JS
+          python3 - <<'PY'
+          from pathlib import Path
+          page = Path("_site/index.html")
+          html = page.read_text(encoding="utf-8")
+          if "</body>" not in html:
+              raise SystemExit("index.html has no closing body tag")
+          if "deep-link.js" not in html:
+              html = html.replace("</body>", '<script src="deep-link.js"></script>\n</body>')
+          page.write_text(html, encoding="utf-8")
+          PY
+
           # Never publish repository metadata or Python bytecode.
           rm -rf _site/.git _site/.github
           find _site -type d -name __pycache__ -prune -exec rm -rf {} +
@@ -93,6 +142,8 @@ jobs:
           test ! -e _site/.git
           test -s _site/index.html
           test -s _site/vendor/three.min.js
+          test -s _site/deep-link.js
+          grep -q 'deep-link.js' _site/index.html
 
           echo "=== JavaScript syntax ==="
           find _site -type f -name '*.js' -print0 | xargs -0 -r -n1 node --check
@@ -102,7 +153,6 @@ jobs:
           import ast
           import pathlib
           import re
-          import sys
 
           root = pathlib.Path("_site")
           catalog = (root / "catalog.js").read_text(encoding="utf-8")
@@ -120,6 +170,11 @@ jobs:
                   raise SystemExit(f"Game module ID mismatch: {game_id}")
               if "window.Games[ID]" not in js:
                   raise SystemExit(f"Game module does not register its API: {game_id}")
+
+          deep_link = (root / "deep-link.js").read_text(encoding="utf-8")
+          for contract in ("initDataUnsafe.start_param", "arcade.challenge", "card.click()"):
+              if contract not in deep_link:
+                  raise SystemExit(f"Missing deep-link contract: {contract}")
 
           bot = root / "bot" / "bot.py"
           if bot.is_file():
@@ -149,7 +204,7 @@ jobs:
           requirements = bot_requirements.read_text(encoding="utf-8")
           if not re.search(r"(?m)^aiogram>=3\.7,<4\.0$", requirements):
               raise SystemExit("bot/requirements.txt must declare aiogram 3.x")
-          print(f"Validated {len(ids)} game modules, {len(html_files)} HTML entry points, and the Telegram bot source.")
+          print(f"Validated {len(ids)} game modules, {len(html_files)} HTML entry points, deep links, and the Telegram bot source.")
           PY
           python3 -m unittest discover -s bot -p 'test_*.py' -v
           python3 -m py_compile bot/bot.py

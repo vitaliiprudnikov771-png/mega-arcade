@@ -64,11 +64,18 @@ def build_mini_app_url(game_id: str, score: int) -> str:
     return f"https://t.me/{username}/{short_name}?startapp={payload}"
 
 
-def build_result_text(game_id: str, score: int) -> str:
+def build_result_text(game_id: str, score: int, player_name: str = "Игрок") -> str:
+    """Build the message that Telegram inserts when the inline result is selected."""
     title = GAME_TITLES[game_id]
+    name = " ".join(player_name.split())[:64] or "Игрок"
     if score > 0:
-        return f"🏆 Мой результат в «{title}»: {score}. Сможешь побить?"
-    return f"🎮 Попробуй «{title}» в MEGA ARCADE!"
+        return (
+            f"🏆 {name} бросает тебе вызов!\n"
+            f"🎮 Игра: «{title}»\n"
+            f"⭐ Рекорд: {score}\n\n"
+            "Сможешь побить результат?"
+        )
+    return f"🎮 {name} приглашает тебя сыграть в «{title}» в MEGA ARCADE!"
 
 
 async def health_handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -126,7 +133,8 @@ async def main() -> None:
             game_id, score = parsed
             title = GAME_TITLES[game_id]
             url = build_mini_app_url(game_id, score)
-            message = build_result_text(game_id, score)
+            player_name = getattr(inline_query.from_user, "full_name", None) or "Игрок"
+            message = build_result_text(game_id, score, player_name)
             description = f"Результат: {score}" if score > 0 else "Открыть игру"
 
             results.append(

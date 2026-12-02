@@ -32,8 +32,20 @@ class InlinePayloadTests(unittest.TestCase):
         )
 
     def test_result_text_contains_game_and_score(self):
-        self.assertIn("Neon Drift", build_result_text("drift", 2400))
-        self.assertIn("2400", build_result_text("drift", 2400))
+        message = build_result_text("drift", 2400)
+        self.assertIn("Neon Drift", message)
+        self.assertIn("2400", message)
+        self.assertIn("бросает тебе вызов", message)
+
+    def test_result_text_personalizes_sender_and_uses_multiline_message(self):
+        message = build_result_text("drift", 2400, "Alex")
+        self.assertIn("Alex бросает тебе вызов!", message)
+        self.assertIn("\n🎮 Игра:", message)
+        self.assertIn("⭐ Рекорд: 2400", message)
+
+    def test_result_text_collapses_sender_whitespace(self):
+        message = build_result_text("snake", 0, "  Alex   Player  ")
+        self.assertIn("Alex Player приглашает", message)
 
 
 if __name__ == "__main__":
