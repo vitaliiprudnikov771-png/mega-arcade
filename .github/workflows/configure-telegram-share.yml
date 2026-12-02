@@ -36,8 +36,6 @@ jobs:
                   text2 = text.replace("botUsername: '',", "botUsername: 'SupersabeGame',", 1)
                   if text2 == text:
                       raise SystemExit("Empty botUsername setting not found")
-                  if n != 1:
-                      raise SystemExit("Expected empty botUsername setting was not found; archive left unchanged")
                   data = text2.encode("utf-8")
                   found = True
               output.append((info, data))
