@@ -48,6 +48,40 @@ jobs:
           test -s "$src/vendor/three.min.js"
           test -d "$src/games"
 
+          echo "=== Enable Telegram inline sharing ==="
+          MEGA_ARCADE_SOURCE="$src" python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+
+          source = pathlib.Path(os.environ["MEGA_ARCADE_SOURCE"])
+          config_path = source / "config.js"
+          config = config_path.read_text(encoding="utf-8")
+          config, changed = re.subn(
+              r"(\buseInlineShare\s*:\s*)false\b",
+              r"\g<1>true",
+              config,
+              count=1,
+          )
+          if changed == 1:
+              config_path.write_text(config, encoding="utf-8")
+          elif not re.search(r"\buseInlineShare\s*:\s*true\b", config):
+              raise SystemExit("config.js does not contain a useInlineShare boolean")
+
+          share_path = source / "share.js"
+          if not share_path.is_file():
+              raise SystemExit("share.js is missing from the game archive")
+          share = share_path.read_text(encoding="utf-8")
+          if not re.search(r"cfg\(\)\.useInlineShare\s*&&", share):
+              raise SystemExit("share.js does not gate inline sharing with useInlineShare")
+          if not re.search(
+              r"switchInlineQuery\(\s*API\.param\(gameId,\s*score\)\s*,\s*\[\s*['\"]users['\"]\s*,\s*['\"]groups['\"]\s*\]\s*\)",
+              share,
+          ):
+              raise SystemExit("share.js must pass API.param(gameId, score) to switchInlineQuery")
+          print("Inline sharing config and query contract validated.")
+          PY
+
           mkdir -p _site
           cp -a "$src/." _site/
 
@@ -105,8 +139,20 @@ jobs:
           if missing:
               raise SystemExit("Missing local HTML references:\n" + "\n".join(missing))
 
-          print(f"Validated {len(ids)} game modules and {len(html_files)} HTML entry points.")
+          bot_source = pathlib.Path("bot/bot.py")
+          bot_requirements = pathlib.Path("bot/requirements.txt")
+          bot_tests = pathlib.Path("bot/test_bot.py")
+          for required in (bot_source, bot_requirements, bot_tests):
+              if not required.is_file():
+                  raise SystemExit(f"Missing bot project file: {required}")
+          ast.parse(bot_source.read_text(encoding="utf-8"), filename=str(bot_source))
+          requirements = bot_requirements.read_text(encoding="utf-8")
+          if not re.search(r"(?m)^aiogram>=3\.7,<4\.0$", requirements):
+              raise SystemExit("bot/requirements.txt must declare aiogram 3.x")
+          print(f"Validated {len(ids)} game modules, {len(html_files)} HTML entry points, and the Telegram bot source.")
           PY
+          python3 -m unittest discover -s bot -p 'test_*.py' -v
+          python3 -m py_compile bot/bot.py
 
       - name: Upload site
         uses: actions/upload-pages-artifact@v5

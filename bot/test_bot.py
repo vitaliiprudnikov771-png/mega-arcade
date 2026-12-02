@@ -1,0 +1,40 @@
+import unittest
+
+from bot import (
+    GAME_TITLES,
+    build_mini_app_url,
+    build_result_text,
+    parse_inline_payload,
+)
+
+
+class InlinePayloadTests(unittest.TestCase):
+    def test_share_score_payload(self):
+        self.assertEqual(parse_inline_payload("g_drift_2400"), ("drift", 2400))
+
+    def test_game_without_score_payload(self):
+        self.assertEqual(parse_inline_payload("game_snake"), ("snake", 0))
+
+    def test_unknown_game_is_rejected(self):
+        self.assertIsNone(parse_inline_payload("g_unknown_120"))
+
+    def test_invalid_payload_is_rejected(self):
+        self.assertIsNone(parse_inline_payload("g_drift_not-a-number"))
+        self.assertIsNone(parse_inline_payload(""))
+
+    def test_all_catalog_games_have_titles(self):
+        self.assertEqual(len(GAME_TITLES), 15)
+
+    def test_deep_link_matches_mini_app_format(self):
+        self.assertEqual(
+            build_mini_app_url("drift", 2400),
+            "https://t.me/SupersabeGame/play?startapp=g_drift_2400",
+        )
+
+    def test_result_text_contains_game_and_score(self):
+        self.assertIn("Neon Drift", build_result_text("drift", 2400))
+        self.assertIn("2400", build_result_text("drift", 2400))
+
+
+if __name__ == "__main__":
+    unittest.main()
