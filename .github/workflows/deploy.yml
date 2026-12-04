@@ -166,6 +166,46 @@ jobs:
           python3 -m unittest discover -s bot -p 'test_*.py' -v
           python3 -m py_compile bot/bot.py
 
+          echo "=== Verify deployed Share API and BOT_TOKEN configuration ==="
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import re
+          import urllib.error
+          import urllib.request
+
+          config = pathlib.Path("source-overrides/config.js").read_text(encoding="utf-8")
+          match = re.search(r"apiUrl\\s*:\\s*['\\\"]([^'\\\"]+)['\\\"]", config)
+          if not match:
+              raise SystemExit("Share API URL is missing from config.js")
+          base = match.group(1).rstrip("/")
+
+          with urllib.request.urlopen(base + "/healthz", timeout=120) as response:
+              health = json.loads(response.read().decode("utf-8"))
+              if response.status != 200 or health.get("ok") is not True:
+                  raise SystemExit("Share API health check failed")
+
+          request = urllib.request.Request(
+              base + "/api/prepare-share",
+              data=json.dumps({"initData": "invalid", "game": "drift", "score": 1}).encode("utf-8"),
+              headers={"Content-Type": "application/json"},
+              method="POST",
+          )
+          try:
+              urllib.request.urlopen(request, timeout=30)
+          except urllib.error.HTTPError as error:
+              if error.code != 401:
+                  raise SystemExit(
+                      "Share API rejected the smoke test with HTTP "
+                      + str(error.code)
+                      + "; expected 401 (this also detects a missing BOT_TOKEN)"
+                  )
+          else:
+              raise SystemExit("Share API accepted invalid Telegram initData")
+
+          print("Share API is healthy and rejects invalid Telegram initData.")
+          PY
+
       - name: Upload site
         uses: actions/upload-pages-artifact@v5
         with:
