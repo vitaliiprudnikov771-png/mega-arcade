@@ -225,6 +225,10 @@ async def health(_: web.Request) -> web.Response:
     return web.json_response({"ok": True, "service": "mega-arcade-share-api"})
 
 
+async def options(_: web.Request) -> web.Response:
+    return web.Response(status=204)
+
+
 async def prepare_share(request: web.Request) -> web.Response:
     settings = require_settings(request)
     try:
@@ -314,7 +318,7 @@ async def submit_result(request: web.Request) -> web.Response:
                 request.app[SESSION], settings["bot_token"], "sendMessage",
                 {
                     "chat_id": uid,
-                    "text": f"🏆 {name} установил новый рекорд в «{title}»: {score} {unit}!\\nСможешь побить?",
+                    "text": f"🏆 {name} установил новый рекорд в «{title}»: {score} {unit}!\nСможешь побить?",
                     "reply_markup": {"inline_keyboard": [[{"text": "🎮 Играть", "url": deep_link}]]},
                 },
             )
@@ -383,7 +387,7 @@ def create_app(settings: dict | None = None, *, telegram_request=None, records: 
         app[SESSION] = None
     app.router.add_get("/", health)
     app.router.add_get("/healthz", health)
-    app.router.add_route("OPTIONS", "/{tail:.*}", lambda _: web.Response(status=204))
+    app.router.add_route("OPTIONS", "/{tail:.*}", options)
     app.router.add_post("/api/prepare-share", prepare_share)
     app.router.add_post("/api/result", submit_result)
     app.router.add_get("/api/leaderboard", leaderboard)
