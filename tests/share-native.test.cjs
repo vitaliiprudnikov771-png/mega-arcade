@@ -59,7 +59,7 @@ async function main() {
   vm.runInNewContext(configSource, context, { filename: 'config.js' });
   assert.equal(window.ARCADE_CONFIG.botUsername, 'SupersabeGame');
   assert.equal(window.ARCADE_CONFIG.appShortName, 'play');
-  assert.equal(window.ARCADE_CONFIG.apiUrl, 'https://mega-arcade-share-vitaliiprudnikov771-png.onrender.com');
+  assert.equal(window.ARCADE_CONFIG.apiUrl, 'https://mega-arcade-share-vitaliiprudnikov771.onrender.com');
   assert.equal(window.ARCADE_CONFIG.useInlineShare, false);
 
   vm.runInNewContext(source, context, { filename: 'share.js' });
