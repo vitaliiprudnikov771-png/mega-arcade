@@ -35,12 +35,6 @@ async function main() {
     createElement: element
   };
   const window = {
-    ARCADE_CONFIG: {
-      botUsername: 'SupersabeGame',
-      appShortName: 'play',
-      apiUrl: 'https://mega-arcade-share-vitaliiprudnikov771-png.onrender.com',
-      useInlineShare: false
-    },
     ARCADE_CATALOG: [{ id: 'drift', title: 'Neon Drift', unit: 'очк.' }],
     Telegram: { WebApp: telegram },
     Achievements: { add() {} },
@@ -60,6 +54,13 @@ async function main() {
       return { ok: true, json: async () => ({ ok: true, id: 'prepared-message-123' }) };
     }
   };
+
+  const configSource = fs.readFileSync(path.join(__dirname, '../source-overrides/config.js'), 'utf8');
+  vm.runInNewContext(configSource, context, { filename: 'config.js' });
+  assert.equal(window.ARCADE_CONFIG.botUsername, 'SupersabeGame');
+  assert.equal(window.ARCADE_CONFIG.appShortName, 'play');
+  assert.equal(window.ARCADE_CONFIG.apiUrl, 'https://mega-arcade-share-vitaliiprudnikov771-png.onrender.com');
+  assert.equal(window.ARCADE_CONFIG.useInlineShare, false);
 
   vm.runInNewContext(source, context, { filename: 'share.js' });
   assert.equal(typeof window.ArcadeShare.mount, 'function');
