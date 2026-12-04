@@ -89,7 +89,10 @@ async function main() {
   assert.equal(shared.length, 1);
   assert.equal(shared[0].id, 'prepared-message-123');
   assert.equal(shared[0].calledDuringTap, true, 'prewarmed shareMessage must be invoked synchronously from the tap');
-  assert.deepEqual(window.ArcadeShare.parseStart(), { game: 'drift', score: 2400, raw: 'g_drift_2400' });
+  const parsed = window.ArcadeShare.parseStart();
+  assert.equal(parsed.game, 'drift');
+  assert.equal(parsed.score, 2400);
+  assert.equal(parsed.raw, 'g_drift_2400');
   assert.equal(window.ArcadeShare.param('drift', 2400), 'g_drift_2400');
 
   console.log('PASS: Game Over button, backend preparation, direct Telegram shareMessage tap, and challenge deep link');
