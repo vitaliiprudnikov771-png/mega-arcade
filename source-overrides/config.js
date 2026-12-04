@@ -2,7 +2,7 @@
 window.ARCADE_CONFIG = {
   botUsername: 'SupersabeGame',
   appShortName: 'play',
-  apiUrl: 'https://mega-arcade-share-vitaliiprudnikov771-png.onrender.com',
+  apiUrl: 'https://mega-arcade-share-vitaliiprudnikov771.onrender.com',
   useSendData: false,
   useInlineShare: false
 };
