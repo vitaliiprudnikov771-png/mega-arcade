@@ -1,0 +1,207 @@
+import hashlib
+import hmac
+import json
+import tempfile
+import time
+import unittest
+from urllib.parse import urlencode
+
+from aiohttp import ClientSession
+from aiohttp.test_utils import AioHTTPTestCase, unittest_run_loop
+
+from share_api import (
+    DB, SESSION, Records, build_deep_link, build_prepared_result,
+    close_http_session, create_app, create_http_session, validate_init_data,
+)
+
+TOKEN = "123456:TEST_TOKEN_FOR_UNIT_TESTS_ONLY"
+ORIGIN = "https://vitaliiprudnikov771-png.github.io"
+
+
+def signed_init_data(user_id=42, *, token=TOKEN, auth_date=None):
+    fields = {
+        "auth_date": str(auth_date or int(time.time())),
+        "query_id": "AAE-test-query",
+        "user": json.dumps(
+            {"id": user_id, "first_name": "Test Player", "photo_url": "https://example.com/avatar.jpg"},
+            separators=(",", ":"),
+        ),
+    }
+    check = "\n".join(f"{key}={value}" for key, value in sorted(fields.items()))
+    secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
+    fields["hash"] = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+    return urlencode(fields)
+
+
+class InitDataTests(unittest.TestCase):
+    def test_valid_signature(self):
+        result = validate_init_data(signed_init_data(), TOKEN)
+        self.assertIsNotNone(result)
+        self.assertEqual(result["user"]["id"], 42)
+
+    def test_modified_payload_rejected(self):
+        raw = signed_init_data().replace("Test+Player", "Fake+Player")
+        self.assertIsNone(validate_init_data(raw, TOKEN))
+
+    def test_expired_data_rejected(self):
+        self.assertIsNone(validate_init_data(signed_init_data(auth_date=int(time.time()) - 90000), TOKEN))
+
+    def test_future_data_rejected(self):
+        self.assertIsNone(validate_init_data(signed_init_data(auth_date=int(time.time()) + 600), TOKEN))
+
+    def test_duplicate_fields_rejected(self):
+        self.assertIsNone(validate_init_data(signed_init_data() + "&user=duplicate", TOKEN))
+
+
+class MessageAndRecordTests(unittest.TestCase):
+    def test_challenge_contains_real_play_button(self):
+        result = build_prepared_result(
+            {"id": 42, "first_name": "Alex"}, "drift", 2400, "SupersabeGame", "play"
+        )
+        button = result["reply_markup"]["inline_keyboard"][0][0]
+        self.assertEqual(button["text"], "🎮 Играть")
+        self.assertEqual(button["url"], "https://t.me/SupersabeGame/play?startapp=g_drift_2400")
+        self.assertIn("2400", result["input_message_content"]["message_text"])
+
+    def test_plain_invite_contains_game_start_parameter(self):
+        self.assertEqual(
+            build_deep_link("snake", 0, "SupersabeGame", "play"),
+            "https://t.me/SupersabeGame/play?startapp=game_snake",
+        )
+
+    def test_invalid_game_or_username_rejected(self):
+        with self.assertRaises(ValueError):
+            build_deep_link("unknown", 1, "SupersabeGame", "play")
+        with self.assertRaises(ValueError):
+            build_deep_link("drift", 1, "not a username", "play")
+
+    def test_records_keep_only_personal_best(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db = Records(f"{folder}/scores.sqlite3")
+            self.assertEqual(db.submit(42, "drift", 100, "Alex", ""), (True, 0))
+            self.assertEqual(db.submit(42, "drift", 90, "Alex", ""), (False, 100))
+            top = db.top("drift", TOKEN, 42)
+            self.assertEqual(top[0]["score"], 100)
+            self.assertTrue(top[0]["me"])
+
+
+class LifecycleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_http_session_lifecycle(self):
+        with tempfile.TemporaryDirectory() as folder:
+            app = create_app({
+                "bot_token": TOKEN, "bot_username": "SupersabeGame", "app_short_name": "play",
+                "allowed_origins": ORIGIN, "data_file": f"{folder}/records.sqlite3",
+            })
+            await create_http_session(app)
+            session = app[SESSION]
+            self.assertIsInstance(session, ClientSession)
+            await close_http_session(app)
+            self.assertTrue(session.closed)
+
+
+class ApiRouteTests(AioHTTPTestCase):
+    async def get_application(self):
+        async def fake_telegram(_session, _token, method, payload):
+            self.calls.append((method, payload))
+            if method == "savePreparedInlineMessage":
+                return {"id": "prepared-test-id", "expiration_date": 1900000000}
+            return {"message_id": 123}
+
+        self.calls = []
+        self.temp_dir = tempfile.TemporaryDirectory()
+        path = f"{self.temp_dir.name}/scores.sqlite3"
+        config = {
+            "bot_token": TOKEN, "bot_username": "SupersabeGame", "app_short_name": "play",
+            "allowed_origins": ORIGIN, "data_file": path,
+        }
+        return create_app(config, telegram_request=fake_telegram, records=Records(path))
+
+    async def tearDownAsync(self):
+        self.temp_dir.cleanup()
+
+    @unittest_run_loop
+    async def test_prepare_share_returns_id_and_game_button(self):
+        response = await self.client.post(
+            "/api/prepare-share",
+            json={"initData": signed_init_data(), "game": "drift", "score": 2400},
+            headers={"Origin": ORIGIN},
+        )
+        data = await response.json()
+        self.assertEqual(response.status, 200)
+        self.assertEqual(data["id"], "prepared-test-id")
+        method, payload = self.calls[0]
+        self.assertEqual(method, "savePreparedInlineMessage")
+        self.assertEqual(payload["user_id"], 42)
+        self.assertEqual(
+            payload["result"]["reply_markup"]["inline_keyboard"][0][0]["url"],
+            "https://t.me/SupersabeGame/play?startapp=g_drift_2400",
+        )
+
+    @unittest_run_loop
+    async def test_invalid_init_data_does_not_call_telegram(self):
+        response = await self.client.post(
+            "/api/prepare-share",
+            json={"initData": "invalid", "game": "drift", "score": 2400},
+        )
+        self.assertEqual(response.status, 401)
+        self.assertEqual(self.calls, [])
+
+    @unittest_run_loop
+    async def test_unknown_game_rejected(self):
+        response = await self.client.post(
+            "/api/prepare-share",
+            json={"initData": signed_init_data(), "game": "missing", "score": 10},
+        )
+        self.assertEqual(response.status, 400)
+
+    @unittest_run_loop
+    async def test_bad_origin_rejected(self):
+        response = await self.client.post(
+            "/api/prepare-share",
+            json={"initData": signed_init_data(), "game": "drift", "score": 10},
+            headers={"Origin": "https://evil.example"},
+        )
+        self.assertEqual(response.status, 403)
+
+    @unittest_run_loop
+    async def test_preflight_has_cors_headers(self):
+        response = await self.client.options("/api/prepare-share", headers={"Origin": ORIGIN})
+        self.assertEqual(response.status, 204)
+        self.assertEqual(response.headers.get("Access-Control-Allow-Origin"), ORIGIN)
+
+    @unittest_run_loop
+    async def test_submit_result_saves_best_and_sends_link(self):
+        response = await self.client.post(
+            "/api/result",
+            json={"initData": signed_init_data(), "game": "drift", "score": 2400},
+        )
+        data = await response.json()
+        self.assertEqual(response.status, 200)
+        self.assertTrue(data["record"])
+        method, payload = self.calls[-1]
+        self.assertEqual(method, "sendMessage")
+        self.assertEqual(payload["reply_markup"]["inline_keyboard"][0][0]["url"],
+                         "https://t.me/SupersabeGame/play?startapp=g_drift_2400")
+
+    @unittest_run_loop
+    async def test_leaderboard_rejects_non_object_post_body(self):
+        response = await self.client.post("/api/leaderboard", json=["not", "an", "object"])
+        self.assertEqual(response.status, 400)
+
+    @unittest_run_loop
+    async def test_leaderboard_returns_saved_rows(self):
+        self.client.app[DB].submit(42, "drift", 2400, "Test Player", "")
+        response = await self.client.get("/api/leaderboard?game=drift")
+        data = await response.json()
+        self.assertEqual(response.status, 200)
+        self.assertEqual(data["top"][0]["score"], 2400)
+
+    @unittest_run_loop
+    async def test_health_endpoint_is_public(self):
+        response = await self.client.get("/healthz")
+        self.assertEqual(response.status, 200)
+        self.assertTrue((await response.json())["ok"])
+
+
+if __name__ == "__main__":
+    unittest.main()

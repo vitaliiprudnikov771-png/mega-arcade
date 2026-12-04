@@ -1,0 +1,408 @@
+"""HTTP-only Telegram Mini App API. It never polls Telegram or changes the bot webhook."""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import logging
+import os
+import re
+import sqlite3
+import time
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+from urllib.parse import parse_qsl
+
+from aiohttp import ClientSession, ClientTimeout, web
+
+LOG = logging.getLogger("mega-arcade-share-api")
+GAMES = {
+    "tanks": ("Cyber Tanks", "очк."),
+    "snake": ("Snake", "очк."),
+    "flapper": ("Neon Flapper", "очк."),
+    "invaders": ("Neon Invaders", "очк."),
+    "cubehole": ("Cube Hole", "очк."),
+    "memory": ("Memory", "очк."),
+    "g2048": ("2048", "очк."),
+    "colorsort": ("Color Sort", "ур."),
+    "stack": ("Stack", "блок."),
+    "skyjumper": ("Sky Jumper", "м"),
+    "runner": ("Neon Runner", "м"),
+    "basement": ("Basement Escape", "ур."),
+    "ghosthunt": ("Ghost Hunter", "волн"),
+    "tactics": ("Neon Tactics", "побед"),
+    "drift": ("Neon Drift", "очк."),
+}
+MAX_SCORE = 1_000_000_000
+MAX_INIT_AGE = 86_400
+
+SETTINGS = web.AppKey("settings", dict)
+ORIGINS = web.AppKey("origins", set)
+DB = web.AppKey("records", object)
+TG_CALL = web.AppKey("telegram_call", object)
+SESSION = web.AppKey("http_session", object)
+PREP_RATE = web.AppKey("prepare_rate", dict)
+NOTIFY_RATE = web.AppKey("notify_rate", dict)
+
+
+def validate_init_data(raw: str, token: str, *, now: int | None = None) -> dict | None:
+    """Verify Telegram Mini App initData; never trust initDataUnsafe on the server."""
+    if not raw or len(raw) > 8192 or not token:
+        return None
+    try:
+        pairs = parse_qsl(raw, keep_blank_values=True, strict_parsing=True)
+        if len({key for key, _ in pairs}) != len(pairs):
+            return None
+        values = dict(pairs)
+        received = values.pop("hash", "")
+        auth_date = int(values.get("auth_date", "0"))
+        current = int(time.time()) if now is None else int(now)
+        age = current - auth_date
+        if not received or auth_date <= 0 or age > MAX_INIT_AGE or age < -60:
+            return None
+        check = "\n".join(f"{key}={value}" for key, value in sorted(values.items()))
+        secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
+        expected = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, received):
+            return None
+        user_raw = values.get("user")
+        if not user_raw:
+            return None
+        user = json.loads(user_raw)
+        if not isinstance(user, dict) or not isinstance(user.get("id"), int) or user["id"] <= 0:
+            return None
+        values["user"] = user
+        return values
+    except (ValueError, TypeError, json.JSONDecodeError):
+        return None
+
+
+def build_deep_link(game: str, score: int, username: str, short_name: str) -> str:
+    username = username.strip().lstrip("@")
+    short_name = short_name.strip()
+    if game not in GAMES or not 0 <= score <= MAX_SCORE:
+        raise ValueError("Invalid game or score")
+    if not re.fullmatch(r"[A-Za-z0-9_]{5,32}", username):
+        raise ValueError("BOT_USERNAME is missing or invalid")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", short_name):
+        raise ValueError("APP_SHORT_NAME is missing or invalid")
+    payload = f"g_{game}_{score}" if score else f"game_{game}"
+    return f"https://t.me/{username}/{short_name}?startapp={payload}"
+
+
+def build_prepared_result(user: dict, game: str, score: int, username: str, short_name: str) -> dict:
+    title, unit = GAMES[game]
+    name = " ".join(str(user.get("first_name") or user.get("username") or "Игрок").split())[:64] or "Игрок"
+    if score:
+        message = (
+            f"🏆 {name} бросает тебе вызов!\n"
+            f"🎮 Игра: «{title}»\n⭐ Результат: {score} {unit}\n\nСможешь побить результат?"
+        )
+    else:
+        message = f"🎮 {name} приглашает тебя сыграть в «{title}» в MEGA ARCADE!"
+    return {
+        "type": "article",
+        "id": f"share_{game}_{score}_{uuid.uuid4().hex[:12]}",
+        "title": f"{title}: {score}" if score else title,
+        "description": "Бросить вызов другу" if score else "Пригласить в игру",
+        "input_message_content": {"message_text": message},
+        "reply_markup": {"inline_keyboard": [[{
+            "text": "🎮 Играть",
+            "url": build_deep_link(game, score, username, short_name),
+        }]]},
+    }
+
+
+class Records:
+    def __init__(self, path: str):
+        self.path = path
+        with self.connect() as db:
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS records (
+                    user_id INTEGER NOT NULL,
+                    game TEXT NOT NULL,
+                    score INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    photo TEXT NOT NULL DEFAULT '',
+                    updated_at INTEGER NOT NULL,
+                    PRIMARY KEY (user_id, game)
+                )
+            """)
+
+    @contextmanager
+    def connect(self):
+        if self.path != ":memory:":
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        db = sqlite3.connect(self.path, timeout=10)
+        db.row_factory = sqlite3.Row
+        try:
+            yield db
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def submit(self, uid: int, game: str, score: int, name: str, photo: str) -> tuple[bool, int]:
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT score FROM records WHERE user_id=? AND game=?", (uid, game)
+            ).fetchone()
+            previous = int(row["score"]) if row else 0
+            if score > previous:
+                db.execute("""
+                    INSERT INTO records VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(user_id, game) DO UPDATE SET
+                    score=excluded.score, name=excluded.name,
+                    photo=excluded.photo, updated_at=excluded.updated_at
+                """, (uid, game, score, name[:64], photo[:500], int(time.time())))
+                return True, previous
+            return False, previous
+
+    def top(self, game: str, token: str, current_user: int | None = None) -> list[dict]:
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT user_id, score, name, photo FROM records WHERE game=? "
+                "ORDER BY score DESC, updated_at ASC LIMIT 10", (game,)
+            ).fetchall()
+        return [{
+            "id": hashlib.sha256(f"{row['user_id']}:{token}".encode()).hexdigest()[:12],
+            "name": row["name"] or "Игрок",
+            "photo": row["photo"] or "",
+            "score": int(row["score"]),
+            "me": current_user is not None and int(row["user_id"]) == current_user,
+        } for row in rows]
+
+
+async def telegram_call(session: ClientSession, token: str, method: str, payload: dict) -> dict:
+    url = f"https://api.telegram.org/bot{token}/{method}"
+    async with session.post(url, json=payload) as response:
+        data = await response.json(content_type=None)
+        if response.status >= 400 or not isinstance(data, dict) or not data.get("ok"):
+            reason = data.get("description", "Telegram API error") if isinstance(data, dict) else "Telegram API error"
+            raise RuntimeError(str(reason)[:200])
+        result = data.get("result")
+        if not isinstance(result, dict):
+            raise RuntimeError("Telegram API returned no result object")
+        return result
+
+
+@web.middleware
+async def cors(request: web.Request, handler):
+    origin = request.headers.get("Origin")
+    allowed = request.app[ORIGINS]
+    if origin and origin not in allowed:
+        return web.json_response({"ok": False, "error": "origin_not_allowed"}, status=403)
+    if request.method == "OPTIONS":
+        response = web.Response(status=204)
+    else:
+        try:
+            response = await handler(request)
+        except web.HTTPException as exc:
+            response = web.json_response({"ok": False, "error": exc.reason}, status=exc.status)
+        except Exception:
+            LOG.exception("Unhandled request error")
+            response = web.json_response({"ok": False, "error": "internal_error"}, status=500)
+    response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+    response.headers["Access-Control-Allow-Headers"] = "Content-Type"
+    response.headers["Access-Control-Max-Age"] = "600"
+    if origin and origin in allowed:
+        response.headers["Access-Control-Allow-Origin"] = origin
+        response.headers["Vary"] = "Origin"
+    return response
+
+
+def require_settings(request: web.Request) -> dict:
+    settings = request.app[SETTINGS]
+    if not settings["bot_token"]:
+        raise web.HTTPServiceUnavailable(text="BOT_TOKEN is not configured")
+    return settings
+
+
+async def health(_: web.Request) -> web.Response:
+    return web.json_response({"ok": True, "service": "mega-arcade-share-api"})
+
+
+async def options(_: web.Request) -> web.Response:
+    return web.Response(status=204)
+
+
+async def prepare_share(request: web.Request) -> web.Response:
+    settings = require_settings(request)
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError("JSON object required")
+        init = validate_init_data(str(body.get("initData", "")), settings["bot_token"])
+        game = str(body.get("game", ""))
+        raw_score = body.get("score", 0)
+        if isinstance(raw_score, bool):
+            raise ValueError("invalid score")
+        score = int(raw_score)
+    except (ValueError, TypeError, json.JSONDecodeError):
+        return web.json_response({"ok": False, "error": "bad_request"}, status=400)
+    if init is None:
+        return web.json_response({"ok": False, "error": "bad_init_data"}, status=401)
+    if game not in GAMES or not 0 <= score <= MAX_SCORE:
+        return web.json_response({"ok": False, "error": "bad_game_or_score"}, status=400)
+
+    uid = int(init["user"]["id"])
+    now = time.monotonic()
+    limits = request.app[PREP_RATE]
+    limits[uid] = [stamp for stamp in limits.get(uid, []) if now - stamp < 60]
+    if len(limits[uid]) >= 20:
+        return web.json_response({"ok": False, "error": "rate_limited"}, status=429)
+    limits[uid].append(now)
+
+    try:
+        prepared = await request.app[TG_CALL](
+            request.app[SESSION], settings["bot_token"], "savePreparedInlineMessage",
+            {
+                "user_id": uid,
+                "result": build_prepared_result(
+                    init["user"], game, score, settings["bot_username"], settings["app_short_name"]
+                ),
+                "allow_user_chats": True,
+                "allow_bot_chats": False,
+                "allow_group_chats": True,
+                "allow_channel_chats": True,
+            },
+        )
+        message_id = prepared.get("id")
+        if not isinstance(message_id, str) or not message_id:
+            raise RuntimeError("No prepared message id returned")
+    except Exception as exc:
+        LOG.warning("Telegram savePreparedInlineMessage failed: %s", str(exc)[:200])
+        return web.json_response({"ok": False, "error": "telegram_refused"}, status=502)
+    return web.json_response({"ok": True, "id": message_id, "expiration_date": prepared.get("expiration_date")})
+
+
+async def submit_result(request: web.Request) -> web.Response:
+    settings = require_settings(request)
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError("JSON object required")
+        init = validate_init_data(str(body.get("initData", "")), settings["bot_token"])
+        game = str(body.get("game", ""))
+        raw_score = body.get("score", -1)
+        if isinstance(raw_score, bool):
+            raise ValueError("invalid score")
+        score = int(raw_score)
+    except (ValueError, TypeError, json.JSONDecodeError):
+        return web.json_response({"ok": False, "error": "bad_request"}, status=400)
+    if init is None:
+        return web.json_response({"ok": False, "error": "bad_init_data"}, status=401)
+    if game not in GAMES or not 0 < score <= MAX_SCORE:
+        return web.json_response({"ok": False, "error": "bad_game_or_score"}, status=400)
+
+    user = init["user"]
+    uid = int(user["id"])
+    name = " ".join(str(user.get("first_name") or user.get("username") or "Игрок").split())[:64]
+    is_record, previous = request.app[DB].submit(uid, game, score, name, str(user.get("photo_url") or ""))
+    if not is_record:
+        return web.json_response({"ok": True, "record": False, "best": previous})
+
+    notify_key = (uid, game)
+    now = time.monotonic()
+    notifications = request.app[NOTIFY_RATE]
+    sent = False
+    last_notification = notifications.get(notify_key)
+    if last_notification is None or now - last_notification >= 60:
+        notifications[notify_key] = now
+        title, unit = GAMES[game]
+        deep_link = build_deep_link(game, score, settings["bot_username"], settings["app_short_name"])
+        try:
+            await request.app[TG_CALL](
+                request.app[SESSION], settings["bot_token"], "sendMessage",
+                {
+                    "chat_id": uid,
+                    "text": f"🏆 {name} установил новый рекорд в «{title}»: {score} {unit}!\nСможешь побить?",
+                    "reply_markup": {"inline_keyboard": [[{"text": "🎮 Играть", "url": deep_link}]]},
+                },
+            )
+            sent = True
+        except Exception as exc:
+            LOG.info("Record notice not sent to user %s: %s", uid, str(exc)[:160])
+    return web.json_response({"ok": True, "record": True, "sent": sent, "best": score})
+
+
+async def leaderboard(request: web.Request) -> web.Response:
+    settings = require_settings(request)
+    current_user = None
+    if request.method == "POST":
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError("JSON object required")
+            game = str(body.get("game", ""))
+            init = validate_init_data(str(body.get("initData", "")), settings["bot_token"])
+        except (ValueError, TypeError, json.JSONDecodeError):
+            return web.json_response({"ok": False, "error": "bad_request"}, status=400)
+        if init is None:
+            return web.json_response({"ok": False, "error": "bad_init_data"}, status=401)
+        current_user = int(init["user"]["id"])
+    else:
+        game = request.query.get("game", "")
+    if game not in GAMES:
+        return web.json_response({"ok": False, "error": "bad_game"}, status=400)
+    return web.json_response({
+        "ok": True, "game": game,
+        "top": request.app[DB].top(game, settings["bot_token"], current_user),
+    })
+
+
+async def create_http_session(app: web.Application) -> None:
+    app[SESSION] = ClientSession(timeout=ClientTimeout(total=20, connect=8))
+
+
+async def close_http_session(app: web.Application) -> None:
+    session = app.get(SESSION)
+    if session and not session.closed:
+        await session.close()
+
+
+def create_app(settings: dict | None = None, *, telegram_request=None, records: Records | None = None) -> web.Application:
+    env = os.environ
+    config = settings or {
+        "bot_token": env.get("BOT_TOKEN", "").strip(),
+        "bot_username": env.get("BOT_USERNAME", "SupersabeGame").strip().lstrip("@"),
+        "app_short_name": env.get("APP_SHORT_NAME", "play").strip(),
+        "allowed_origins": env.get("ALLOWED_ORIGINS", "https://vitaliiprudnikov771-png.github.io"),
+        "data_file": env.get("DATA_FILE", "/tmp/mega-arcade-records.sqlite3"),
+    }
+    origins = {item.strip().rstrip("/") for item in config.get("allowed_origins", "").split(",") if item.strip()}
+    app = web.Application(middlewares=[cors], client_max_size=16 * 1024)
+    app[SETTINGS] = config
+    app[ORIGINS] = origins
+    app[DB] = records or Records(config.get("data_file", "/tmp/mega-arcade-records.sqlite3"))
+    app[TG_CALL] = telegram_request or telegram_call
+    app[PREP_RATE] = {}
+    app[NOTIFY_RATE] = {}
+    if telegram_request is None:
+        app.on_startup.append(create_http_session)
+        app.on_cleanup.append(close_http_session)
+    else:
+        app[SESSION] = None
+    app.router.add_get("/", health)
+    app.router.add_get("/healthz", health)
+    app.router.add_route("OPTIONS", "/{tail:.*}", options)
+    app.router.add_post("/api/prepare-share", prepare_share)
+    app.router.add_post("/api/result", submit_result)
+    app.router.add_get("/api/leaderboard", leaderboard)
+    app.router.add_post("/api/leaderboard", leaderboard)
+    return app
+
+
+def main() -> None:
+    logging.basicConfig(
+        level=os.getenv("LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+    )
+    web.run_app(create_app(), host="0.0.0.0", port=int(os.getenv("PORT", "10000")))
+
+
+if __name__ == "__main__":
+    main()

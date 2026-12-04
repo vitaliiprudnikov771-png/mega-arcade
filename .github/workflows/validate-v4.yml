@@ -42,7 +42,10 @@ jobs:
           test -s "$src/vendor/three.min.js"
           test -d "$src/games"
           test -s "$src/share.js"
+          test -s "$GITHUB_WORKSPACE/source-overrides/share.js"
+          test -s "$GITHUB_WORKSPACE/source-overrides/config.js"
           cp "$GITHUB_WORKSPACE/source-overrides/share.js" "$src/share.js"
+          cp "$GITHUB_WORKSPACE/source-overrides/config.js" "$src/config.js"
 
           python3 - "$GITHUB_WORKSPACE/mega-arcade-v4.zip" <<'PY'
           import sys
@@ -120,7 +123,15 @@ jobs:
           bot = root / "bot" / "bot.py"
           if bot.is_file():
               ast.parse(bot.read_text(encoding="utf-8"), filename=str(bot))
-          print(f"Checked {len(html_files)} HTML entry points and bot Python syntax.")
+          app_js = (root / "app.js").read_text(encoding="utf-8")
+          for contract in ("Share.parseStart()", "ArcadeBoard.showStart"):
+              if contract not in app_js:
+                  raise SystemExit(f"Missing native deep-link launch contract: {contract}")
+          page = (root / "index.html").read_text(encoding="utf-8")
+          order = [page.find('src="config.js"'), page.find('src="share.js"'), page.find('src="app.js"')]
+          if any(index < 0 for index in order) or order != sorted(order):
+              raise SystemExit("Required config.js -> share.js -> app.js script order is missing.")
+          print(f"Checked {len(html_files)} HTML entry points, bot syntax and Mini App deep-link contract.")
           PY
 
       - name: Prepare native Telegram share smoke test
@@ -142,61 +153,16 @@ jobs:
           test -s _smoke_site/mega-arcade/config.js
           test -s _smoke_site/mega-arcade/share.js
           cp source-overrides/share.js _smoke_site/mega-arcade/share.js
+          cp source-overrides/config.js _smoke_site/mega-arcade/config.js
 
-      - name: Verify native Telegram share sheet contract
+      - name: Verify native Telegram prepared-message share flow
         shell: bash
         run: |
           set -euo pipefail
-          node <<'NODE'
-          const fs = require('fs');
-          const vm = require('vm');
-          const shareSource = fs.readFileSync('_smoke_site/mega-arcade/share.js', 'utf8');
-          if (shareSource.includes('switchInlineQuery')) throw new Error('share.js must not contain InlineQuery APIs.');
-          let opened = '';
-          let inlineCalled = false;
-          let sendDataCalled = false;
-          const context = {
-            window: {
-              ARCADE_CATALOG: [{ id: 'drift', title: 'Neon Drift', unit: 'points' }],
-              Telegram: {
-                WebApp: {
-                  openTelegramLink(url) { opened = url; },
-                  switchInlineQuery() { inlineCalled = true; },
-                  sendData() { sendDataCalled = true; }
-                }
-              }
-            },
-            document: {},
-            navigator: {},
-            console,
-            URLSearchParams,
-            URL,
-            encodeURIComponent,
-            Math, Date, JSON, Number, String, Array, Object
-          };
-          vm.createContext(context);
-          vm.runInContext(fs.readFileSync('_smoke_site/mega-arcade/config.js', 'utf8'), context);
-          const cfg = context.window.ARCADE_CONFIG;
-          if (cfg.botUsername !== 'SupersabeGame' || cfg.appShortName !== 'play') {
-            throw new Error('Production Telegram bot/app configuration is incorrect.');
-          }
-          if (cfg.apiUrl !== '' || cfg.useInlineShare !== false) {
-            throw new Error('Static sharing must not depend on a backend or inline mode.');
-          }
-          vm.runInContext(fs.readFileSync('_smoke_site/mega-arcade/share.js', 'utf8'), context);
-          const api = context.window.ArcadeShare;
-          const expected = 'https://t.me/SupersabeGame/play?startapp=g_drift_2400';
-          if (api.link('drift', 2400) !== expected) throw new Error('Mini App deep link mismatch.');
-          if (cfg.useInlineShare !== false) throw new Error('Inline share must remain disabled.');
-          api.share('drift', 2400);
-          if (!opened.startsWith('https://t.me/share/url?')) throw new Error('Telegram share chooser URL was not opened.');
-          const parsed = new URL(opened);
-          if (parsed.searchParams.get('url') !== expected) throw new Error('Share chooser contains the wrong Mini App URL.');
-          const message = parsed.searchParams.get('text') || '';
-          if (!message.includes('2400') || !message.includes('Neon Drift')) throw new Error('Prefilled message is missing the score or game name.');
-          if (inlineCalled || sendDataCalled) throw new Error('Static sharing invoked inline mode or sendData.');
-          console.log('Native Telegram share contract passed:', expected);
-          NODE
+          node tests/share-native.test.cjs
+          python3 -m pip install -r bot/requirements-api.txt
+          python3 -m py_compile bot/share_api.py
+          python3 -m unittest discover -s bot -p 'test_*.py' -v
 
       - name: Assemble Pages artifact without deploying
         shell: bash
@@ -207,8 +173,10 @@ jobs:
           unzip -q mega-arcade-v4.zip -d "$tmp_dir"
           src="$tmp_dir/mega-arcade"
           cp source-overrides/share.js "$src/share.js"
+          cp source-overrides/config.js "$src/config.js"
           mkdir -p _site
           cp -a "$src/." _site/
+          rm -rf _site/bot
           rm -rf _site/.git _site/.github
           find _site -type d -name __pycache__ -prune -exec rm -rf {} +
           find _site -type f \( -name '*.pyc' -o -name '*.pyo' -o -name '.gitignore' -o -name '.env' -o -name '.env.*' \) -delete

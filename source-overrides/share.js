@@ -1,14 +1,6 @@
 /*
- * ArcadeShare — sharing results through Telegram.
- *
- *   ArcadeShare.result(gameId, score, isNewRecord)   // call once at game over
- *   ArcadeShare.button(gameId, score)                 // returns a ready "Поделиться" <button> for the game-over screen
- *
- * How it works (see docs/CHATGPT_TZ.md):
- *   - share  -> opens the Telegram share sheet with a deep link  https://t.me/<bot>[/<app>]?startapp=g_<game>_<score>
- *   - the friend opens the link, the hub reads start_param and shows a "beat my score" challenge
- *   - new record -> POST {initData, game, score} to <apiUrl>/api/result ; the bot validates it and
- *     sends a message with a "Играть" button to the player's chat (from the bot, not from the user)
+ * Native Telegram result sharing for MEGA ARCADE.
+ * Prepares a real message with a "Играть" URL button, then opens Telegram's native chat picker.
  */
 (function () {
   'use strict';
@@ -16,130 +8,217 @@
   function cfg() { return window.ARCADE_CONFIG || {}; }
   function tg() { return (window.Telegram && window.Telegram.WebApp) || null; }
   function meta(id) {
-    var c = window.ARCADE_CATALOG || [];
-    for (var i = 0; i < c.length; i++) if (c[i].id === id) return c[i];
+    var list = window.ARCADE_CATALOG || [];
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
     return { id: id, title: id, unit: '' };
   }
 
+  var prepared = {};
   var lastSent = {};
 
-  function toast(text) {
-    var t = document.createElement('div');
-    t.className = 'arcade-toast';
-    t.textContent = text;
-    document.body.appendChild(t);
-    setTimeout(function () { t.classList.add('out'); }, 1800);
-    setTimeout(function () { if (t.parentNode) t.parentNode.removeChild(t); }, 2300);
+  function toast(message) {
+    var node = document.createElement('div');
+    node.className = 'arcade-toast';
+    node.textContent = message;
+    document.body.appendChild(node);
+    setTimeout(function () { node.classList.add('out'); }, 1800);
+    setTimeout(function () {
+      if (node.parentNode) node.parentNode.removeChild(node);
+    }, 2300);
   }
 
-
-  function shareGame(gameId, score) {
-    var link = API.link(gameId, score);
-    var text = API.text(gameId, score);
+  function canNativeShare() {
     var t = tg();
-
-    if (window.Achievements) window.Achievements.add('share.count', 1);
-
-    if (!link) {
-      toast('Укажи botUsername в config.js (без @), чтобы создать ссылку Mini App.');
-      return;
+    if (!t || !t.initData || !cfg().apiUrl || typeof t.shareMessage !== 'function') return false;
+    try {
+      return !t.isVersionAtLeast || t.isVersionAtLeast('8.0');
+    } catch (e) {
+      return false;
     }
+  }
 
-    var shareUrl = 'https://t.me/share/url?url=' +
-      encodeURIComponent(link) + '&text=' + encodeURIComponent(text);
+  function prepare(id, score) {
+    var key = id + ':' + Math.floor(score || 0);
+    if (typeof prepared[key] === 'string') return Promise.resolve(prepared[key]);
+    if (prepared[key]) return prepared[key];
 
-    if (t && typeof t.openTelegramLink === 'function') {
-      try {
-        t.openTelegramLink(shareUrl);
-        return;
-      } catch (e) {
-        /* Fall back to the Telegram share URL outside the WebApp bridge. */
-      }
-    }
-
-    window.open(shareUrl, '_blank', 'noopener,noreferrer');
+    var t = tg();
+    var endpoint = String(cfg().apiUrl || '').replace(/\/$/, '') + '/api/prepare-share';
+    prepared[key] = new Promise(function (resolve) {
+      // The service may be waking from Render's free-tier idle state.
+      var timer = setTimeout(function () { resolve(null); }, 90000);
+      fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          initData: t.initData,
+          game: id,
+          score: Math.floor(score || 0)
+        })
+      }).then(function (response) {
+        if (!response.ok) throw new Error('share preparation failed');
+        return response.json();
+      }).then(function (body) {
+        clearTimeout(timer);
+        resolve(body && body.ok && body.id ? body.id : null);
+      }).catch(function () {
+        clearTimeout(timer);
+        resolve(null);
+      });
+    }).then(function (idValue) {
+      if (idValue) prepared[key] = idValue;
+      else delete prepared[key];
+      return idValue;
+    });
+    return prepared[key];
   }
 
   var API = {
     param: function (id, score) {
-      var n = Math.max(0, Math.floor(score || 0));
-      return n > 0 ? 'g_' + id + '_' + n : 'game_' + id;   // game_<id> = plain invite, g_<id>_<score> = challenge
+      var value = Math.max(0, Math.floor(score || 0));
+      return value > 0 ? 'g_' + id + '_' + value : 'game_' + id;
     },
 
     link: function (id, score) {
-      var c = cfg();
-      var username = String(c.botUsername || '').trim().replace(/^@/, '');
-      var app = String(c.appShortName || 'play').trim();
-      if (!username || !app) return '';
-      return 'https://t.me/' + username + '/' + app + '?startapp=' + API.param(id, score);
+      var config = cfg();
+      var username = String(config.botUsername || '').trim().replace(/^@/, '');
+      var app = String(config.appShortName || '').trim();
+      if (!username) {
+        return window.location.href.split('#')[0].split('?')[0] + '?startapp=' + API.param(id, score);
+      }
+      return 'https://t.me/' + username + (app ? '/' + app : '') + '?startapp=' + API.param(id, score);
     },
 
     text: function (id, score) {
-      var m = meta(id);
+      var game = meta(id);
       var who = window.ArcadeUser ? window.ArcadeUser.get().first : 'Я';
-      return '🏆 ' + who + ' набрал ' + score + (m.unit ? ' ' + m.unit : '') + ' в ' + m.title + ' (MEGA ARCADE). Сможешь больше?';
+      return who + ' набрал ' + score + (game.unit ? ' ' + game.unit : '') +
+        ' в ' + game.title + ' (MEGA ARCADE). Сможешь больше?';
     },
 
-    // Reads a challenge from the launch link: ?startapp=g_tanks_120
     parseStart: function () {
-      var t = tg(), p = null;
-      try { p = t && t.initDataUnsafe && t.initDataUnsafe.start_param; } catch (e) { /* ignore */ }
-      if (!p) {
+      var t = tg();
+      var value = null;
+      try {
+        value = t && t.initDataUnsafe && t.initDataUnsafe.start_param;
+      } catch (e) {}
+      if (!value) {
         try {
-          var q = new URLSearchParams(window.location.search), h = new URLSearchParams(window.location.hash.replace(/^#/, ''));
-          p = q.get('tgWebAppStartParam') || q.get('startapp') || h.get('tgWebAppStartParam');
-        } catch (e) { /* ignore */ }
+          var query = new URLSearchParams(window.location.search);
+          var hash = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+          value = query.get('tgWebAppStartParam') || query.get('startapp') || hash.get('tgWebAppStartParam');
+        } catch (e) {}
       }
-      var m = /^g_([a-z0-9]+)_(\d+)$/.exec(p || ''), n = /^game_([a-z0-9]+)$/.exec(p || '');
-      if (m) return { game: m[1], score: parseInt(m[2], 10), raw: p };
-      if (n) return { game: n[1], score: 0, raw: p };
-      return p ? { game: '', score: 0, raw: p, invalid: true } : null;
+      var challenge = /^g_([a-z0-9]+)_(\d+)$/.exec(value || '');
+      var invite = /^game_([a-z0-9]+)$/.exec(value || '');
+      if (challenge) return { game: challenge[1], score: parseInt(challenge[2], 10), raw: value };
+      if (invite) return { game: invite[1], score: 0, raw: value };
+      return value ? { game: '', score: 0, raw: value, invalid: true } : null;
     },
 
-    share: shareGame,
+    share: function (id, score) {
+      var t = tg();
+      var url = API.link(id, score);
+      var message = API.text(id, score);
+      if (canNativeShare()) {
+        var key = id + ':' + Math.floor(score || 0);
+        var readyId = prepared[key];
+        if (typeof readyId === 'string') {
+          try {
+            t.shareMessage(readyId, function (sent) {
+              if (sent && window.Achievements) window.Achievements.add('share.count', 1);
+            });
+            return;
+          } catch (e) {
+            delete prepared[key];
+          }
+        }
+        prepare(id, score).then(function (preparedId) {
+          if (!preparedId) {
+            API.shareLegacy(id, score, url, message, t);
+            return;
+          }
+          try {
+            t.shareMessage(preparedId, function (sent) {
+              if (sent && window.Achievements) window.Achievements.add('share.count', 1);
+            });
+          } catch (e) {
+            API.shareLegacy(id, score, url, message, t);
+          }
+        });
+        return;
+      }
+      API.shareLegacy(id, score, url, message, t);
+    },
+
+    shareLegacy: function (id, score, url, message, t) {
+      if (window.Achievements) window.Achievements.add('share.count', 1);
+      var shareUrl = 'https://t.me/share/url?url=' + encodeURIComponent(url) +
+        '&text=' + encodeURIComponent(message);
+      if (t && t.openTelegramLink && cfg().botUsername) {
+        try { t.openTelegramLink(shareUrl); return; } catch (e) {}
+      }
+      if (navigator.share) {
+        navigator.share({ title: 'MEGA ARCADE', text: message, url: url }).catch(function () {});
+        return;
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(message + ' ' + url).then(
+          function () { toast('Ссылка скопирована'); },
+          function () { toast('Не удалось скопировать ссылку'); }
+        );
+      } else {
+        toast('Ссылка: ' + url);
+      }
+    },
 
     button: function (id, score) {
-      var b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'share-btn';
-      var ic = window.Icons ? window.Icons.html('share', 20) : '';
-      b.innerHTML = ic + '<span>Поделиться</span>';
-      b.addEventListener('pointerdown', function (e) { e.stopPropagation(); });
-      b.addEventListener('click', function (e) {
-        e.stopPropagation();
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'share-btn';
+      var icon = window.Icons ? window.Icons.html('share', 20) : '';
+      button.innerHTML = icon + '<span>Поделиться</span>';
+      button.addEventListener('pointerdown', function (event) { event.stopPropagation(); });
+      button.addEventListener('click', function (event) {
+        event.stopPropagation();
         if (window.ArcadeHaptic) window.ArcadeHaptic.select();
         if (window.ArcadeAudio) window.ArcadeAudio.play('click');
         API.share(id, score);
       });
-      return b;
+      return button;
     },
 
-    // Call once when a run ends. Posts new records to the bot backend (if configured).
     result: function (id, score, isNewRecord) {
-      var c = cfg(), t = tg();
-      if (!isNewRecord || !score || !c.apiUrl || !t || !t.initData) return;
+      var config = cfg();
+      var t = tg();
+      if (!isNewRecord || !score || !config.apiUrl || !t || !t.initData) return;
       var now = Date.now();
       if (lastSent[id] && now - lastSent[id] < 15000) return;
       lastSent[id] = now;
-      try {
-        fetch(c.apiUrl.replace(/\/$/, '') + '/api/result', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ initData: t.initData, game: id, score: Math.floor(score), record: true }),
-          keepalive: true
-        }).catch(function () { /* network errors never break a game */ });
-      } catch (e) { /* ignore */ }
+      fetch(String(config.apiUrl).replace(/\/$/, '') + '/api/result', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          initData: t.initData,
+          game: id,
+          score: Math.floor(score),
+          record: true
+        }),
+        keepalive: true
+      }).catch(function () {});
     },
 
-    // One call for a game-over screen: puts a fresh share button into `container` and reports the result once.
     mount: function (container, id, score, isRecord) {
       try {
         var old = container.querySelector('.share-btn');
         if (old && old.parentNode) old.parentNode.removeChild(old);
         container.appendChild(API.button(id, score));
+        if (canNativeShare()) prepare(id, score);
         if (window.ArcadeBoard) window.ArcadeBoard.submit(id, score);
         API.result(id, score, isRecord);
-      } catch (e) { /* never break a game */ }
+      } catch (e) {
+        if (window.console) console.error('MEGA ARCADE share mount failed:', e);
+      }
     },
 
     toast: toast

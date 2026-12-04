@@ -48,10 +48,12 @@ jobs:
           test -s "$src/vendor/three.min.js"
           test -d "$src/games"
 
-          echo "=== Apply native Telegram share implementation ==="
+          echo "=== Apply native Telegram prepared-message sharing ==="
           test -s "$src/share.js"
           test -s "$GITHUB_WORKSPACE/source-overrides/share.js"
+          test -s "$GITHUB_WORKSPACE/source-overrides/config.js"
           cp "$GITHUB_WORKSPACE/source-overrides/share.js" "$src/share.js"
+          cp "$GITHUB_WORKSPACE/source-overrides/config.js" "$src/config.js"
 
           python3 - "$src" <<'PY'
           import pathlib
@@ -64,75 +66,28 @@ jobs:
 
           if not re.search(r"\buseInlineShare\s*:\s*false\b", config):
               raise SystemExit("config.js must keep useInlineShare: false")
+          for value in ("SupersabeGame", "play", "https://mega-arcade-share-vitaliiprudnikov771-png.onrender.com"):
+              if value not in config:
+                  raise SystemExit(f"Missing Telegram/API config value: {value}")
 
           required = (
-              "function shareGame(gameId, score)",
-              "API.link(gameId, score)",
-              "API.text(gameId, score)",
-              "https://t.me/share/url?",
-              "openTelegramLink",
-              "window.open(shareUrl",
+              "function prepare(id, score)",
+              "/api/prepare-share",
+              "shareMessage",
+              "shareLegacy",
           )
           missing = [item for item in required if item not in share]
           if missing:
-              raise SystemExit("Native share implementation is incomplete: " + ", ".join(missing))
+              raise SystemExit("Prepared-message sharing is incomplete: " + ", ".join(missing))
           if "switchInlineQuery" in share:
-              raise SystemExit("Inline sharing must not exist in the deployed share.js")
+              raise SystemExit("Legacy Inline Mode must not be used by the new share flow")
 
-          print("Native Telegram sharing validated; InlineQuery is disabled.")
+          print("Prepared-message sharing validated.")
           PY
 
           mkdir -p _site
           cp -a "$src/." _site/
-
-          echo "=== Add Telegram Mini App deep-link auto-launch ==="
-          cat > _site/deep-link.js <<'JS'
-          (function () {
-            'use strict';
-            var tg = window.Telegram && window.Telegram.WebApp;
-            var raw = tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param;
-            if (!raw) return;
-
-            var match = /^g_([a-z0-9_-]+)_([0-9]{1,15})$/.exec(raw) ||
-                        /^game_([a-z0-9_-]+)$/.exec(raw);
-            if (!match) return;
-
-            var gameId = match[1];
-            var score = raw.indexOf('g_') === 0 && match[2] ? Number(match[2]) : 0;
-            var attempts = 0;
-            function launch() {
-              var card = document.querySelector('[data-id="' + gameId + '"]');
-              if (card) {
-                try {
-                  sessionStorage.setItem('arcade.challenge', JSON.stringify({
-                    gameId: gameId,
-                    score: score
-                  }));
-                } catch (e) {}
-                card.click();
-                return;
-              }
-              attempts += 1;
-              if (attempts < 40) window.setTimeout(launch, 100);
-              else if (window.console) console.warn('MEGA ARCADE: deep-link game not found:', gameId);
-            }
-            if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', launch, { once: true });
-            } else {
-              launch();
-            }
-          })();
-          JS
-          python3 - <<'PY'
-          from pathlib import Path
-          page = Path("_site/index.html")
-          html = page.read_text(encoding="utf-8")
-          if "</body>" not in html:
-              raise SystemExit("index.html has no closing body tag")
-          if "deep-link.js" not in html:
-              html = html.replace("</body>", '<script src="deep-link.js"></script>\n</body>')
-          page.write_text(html, encoding="utf-8")
-          PY
+          rm -rf _site/bot
 
           # Never publish repository metadata or Python bytecode.
           rm -rf _site/.git _site/.github
@@ -142,8 +97,6 @@ jobs:
           test ! -e _site/.git
           test -s _site/index.html
           test -s _site/vendor/three.min.js
-          test -s _site/deep-link.js
-          grep -q 'deep-link.js' _site/index.html
 
           echo "=== JavaScript syntax ==="
           find _site -type f -name '*.js' -print0 | xargs -0 -r -n1 node --check
@@ -171,10 +124,10 @@ jobs:
               if "window.Games[ID]" not in js:
                   raise SystemExit(f"Game module does not register its API: {game_id}")
 
-          deep_link = (root / "deep-link.js").read_text(encoding="utf-8")
-          for contract in ("initDataUnsafe.start_param", "arcade.challenge", "card.click()"):
-              if contract not in deep_link:
-                  raise SystemExit(f"Missing deep-link contract: {contract}")
+          app_js = (root / "app.js").read_text(encoding="utf-8")
+          for contract in ("Share.parseStart()", "ArcadeBoard.showStart"):
+              if contract not in app_js:
+                  raise SystemExit(f"Missing native deep-link launch contract: {contract}")
 
           bot = root / "bot" / "bot.py"
           if bot.is_file():
@@ -206,6 +159,10 @@ jobs:
               raise SystemExit("bot/requirements.txt must declare aiogram 3.x")
           print(f"Validated {len(ids)} game modules, {len(html_files)} HTML entry points, deep links, and the Telegram bot source.")
           PY
+          echo "=== Install API test dependencies ==="
+          python3 -m pip install -r bot/requirements-api.txt
+          node tests/share-native.test.cjs
+          python3 -m py_compile bot/share_api.py
           python3 -m unittest discover -s bot -p 'test_*.py' -v
           python3 -m py_compile bot/bot.py
 
