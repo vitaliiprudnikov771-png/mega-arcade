@@ -309,7 +309,8 @@ async def submit_result(request: web.Request) -> web.Response:
     now = time.monotonic()
     notifications = request.app[NOTIFY_RATE]
     sent = False
-    if now - notifications.get(notify_key, 0) >= 60:
+    last_notification = notifications.get(notify_key)
+    if last_notification is None or now - last_notification >= 60:
         notifications[notify_key] = now
         title, unit = GAMES[game]
         deep_link = build_deep_link(game, score, settings["bot_username"], settings["app_short_name"])
