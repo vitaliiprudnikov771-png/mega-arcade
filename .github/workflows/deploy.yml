@@ -48,10 +48,12 @@ jobs:
           test -s "$src/vendor/three.min.js"
           test -d "$src/games"
 
-          echo "=== Apply native Telegram share implementation ==="
+          echo "=== Apply native Telegram prepared-message sharing ==="
           test -s "$src/share.js"
           test -s "$GITHUB_WORKSPACE/source-overrides/share.js"
+          test -s "$GITHUB_WORKSPACE/source-overrides/config.js"
           cp "$GITHUB_WORKSPACE/source-overrides/share.js" "$src/share.js"
+          cp "$GITHUB_WORKSPACE/source-overrides/config.js" "$src/config.js"
 
           python3 - "$src" <<'PY'
           import pathlib
@@ -62,28 +64,30 @@ jobs:
           config = (source / "config.js").read_text(encoding="utf-8")
           share = (source / "share.js").read_text(encoding="utf-8")
 
-          if not re.search(r"\buseInlineShare\s*:\s*false\b", config):
+          if not re.search(r"\\buseInlineShare\\s*:\\s*false\\b", config):
               raise SystemExit("config.js must keep useInlineShare: false")
+          for value in ("SupersabeGame", "play", "https://mega-arcade-share-vitaliiprudnikov771-png.onrender.com"):
+              if value not in config:
+                  raise SystemExit(f"Missing Telegram/API config value: {value}")
 
           required = (
-              "function shareGame(gameId, score)",
-              "API.link(gameId, score)",
-              "API.text(gameId, score)",
-              "https://t.me/share/url?",
-              "openTelegramLink",
-              "window.open(shareUrl",
+              "function prepare(id, score)",
+              "/api/prepare-share",
+              "shareMessage",
+              "shareLegacy",
           )
           missing = [item for item in required if item not in share]
           if missing:
-              raise SystemExit("Native share implementation is incomplete: " + ", ".join(missing))
+              raise SystemExit("Prepared-message sharing is incomplete: " + ", ".join(missing))
           if "switchInlineQuery" in share:
-              raise SystemExit("Inline sharing must not exist in the deployed share.js")
+              raise SystemExit("Legacy Inline Mode must not be used by the new share flow")
 
-          print("Native Telegram sharing validated; InlineQuery is disabled.")
+          print("Prepared-message sharing validated.")
           PY
 
           mkdir -p _site
           cp -a "$src/." _site/
+          rm -rf _site/bot
 
           echo "=== Add Telegram Mini App deep-link auto-launch ==="
           cat > _site/deep-link.js <<'JS'
@@ -206,6 +210,10 @@ jobs:
               raise SystemExit("bot/requirements.txt must declare aiogram 3.x")
           print(f"Validated {len(ids)} game modules, {len(html_files)} HTML entry points, deep links, and the Telegram bot source.")
           PY
+          echo "=== Install API test dependencies ==="
+          python3 -m pip install -r bot/requirements-api.txt
+          node tests/share-native.test.cjs
+          python3 -m py_compile bot/share_api.py
           python3 -m unittest discover -s bot -p 'test_*.py' -v
           python3 -m py_compile bot/bot.py
 
