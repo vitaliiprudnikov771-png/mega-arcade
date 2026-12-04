@@ -175,7 +175,7 @@ jobs:
           import urllib.request
 
           config = pathlib.Path("source-overrides/config.js").read_text(encoding="utf-8")
-          match = re.search(r"apiUrl\\s*:\\s*['\\\"]([^'\\\"]+)['\\\"]", config)
+          match = re.search(r"apiUrl\s*:\s*'([^']+)'", config)
           if not match:
               raise SystemExit("Share API URL is missing from config.js")
           base = match.group(1).rstrip("/")
