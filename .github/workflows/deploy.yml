@@ -64,7 +64,7 @@ jobs:
           config = (source / "config.js").read_text(encoding="utf-8")
           share = (source / "share.js").read_text(encoding="utf-8")
 
-          if not re.search(r"\\buseInlineShare\\s*:\\s*false\\b", config):
+          if not re.search(r"\buseInlineShare\s*:\s*false\b", config):
               raise SystemExit("config.js must keep useInlineShare: false")
           for value in ("SupersabeGame", "play", "https://mega-arcade-share-vitaliiprudnikov771-png.onrender.com"):
               if value not in config:
