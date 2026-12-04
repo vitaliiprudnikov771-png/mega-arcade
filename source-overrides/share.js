@@ -39,6 +39,7 @@
 
   function prepare(id, score) {
     var key = id + ':' + Math.floor(score || 0);
+    if (typeof prepared[key] === 'string') return Promise.resolve(prepared[key]);
     if (prepared[key]) return prepared[key];
 
     var t = tg();
@@ -65,7 +66,8 @@
         resolve(null);
       });
     }).then(function (idValue) {
-      if (!idValue) delete prepared[key];
+      if (idValue) prepared[key] = idValue;
+      else delete prepared[key];
       return idValue;
     });
     return prepared[key];
@@ -119,6 +121,18 @@
       var url = API.link(id, score);
       var message = API.text(id, score);
       if (canNativeShare()) {
+        var key = id + ':' + Math.floor(score || 0);
+        var readyId = prepared[key];
+        if (typeof readyId === 'string') {
+          try {
+            t.shareMessage(readyId, function (sent) {
+              if (sent && window.Achievements) window.Achievements.add('share.count', 1);
+            });
+            return;
+          } catch (e) {
+            delete prepared[key];
+          }
+        }
         prepare(id, score).then(function (preparedId) {
           if (!preparedId) {
             API.shareLegacy(id, score, url, message, t);
