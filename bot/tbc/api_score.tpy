@@ -1,0 +1,80 @@
+secret = str(MEGA_ARCADE_API_SECRET or "")
+raw_body = options.get("data", "") or ""
+headers = options.get("headers", {}) or {}
+signature = headers.get("X-Mega-Arcade-Signature", "")
+if not secret or not raw_body or not libs.security.hmac_verify(secret, raw_body, signature):
+    Api.setWebhookResult({"ok": False, "error": "unauthorized"})
+    raise ReturnCommand
+
+data = options.get("json", {}) or {}
+if not isinstance(data, dict):
+    Api.setWebhookResult({"ok": False, "error": "bad_request"})
+    raise ReturnCommand
+
+timestamp = data.get("timestamp")
+if type(timestamp) is not int or abs(int(time.time()) - timestamp) > 90:
+    Api.setWebhookResult({"ok": False, "error": "expired_request"})
+    raise ReturnCommand
+
+action = str(data.get("action", ""))
+games = ["tanks", "snake", "flapper", "invaders", "cubehole", "memory", "g2048", "colorsort", "stack", "skyjumper", "drift", "runner", "basement", "ghosthunt", "tactics"]
+
+if action == "health":
+    result = {"ok": True, "storage": "telebot_creator", "version": 1}
+elif action == "submit":
+    game = str(data.get("game", ""))
+    user_id = data.get("user_id")
+    score = data.get("score")
+    if game not in games or type(user_id) is not int or user_id <= 0 or type(score) is not int or score < 1 or score > 1000000000:
+        Api.setWebhookResult({"ok": False, "error": "bad_score"})
+        raise ReturnCommand
+    name = " ".join(str(data.get("name", "Игрок")).split())[:48] or "Игрок"
+    photo = str(data.get("photo", ""))
+    if not photo.startswith("https://") or len(photo) > 250:
+        photo = ""
+    personal = User.getData("mega_arcade_scores", user=str(user_id)) or {}
+    if not isinstance(personal, dict):
+        personal = {}
+    previous = personal.get(game, 0)
+    if type(previous) is not int or previous < 0:
+        previous = 0
+    is_record = score > previous
+    if is_record:
+        personal[game] = score
+        User.saveData("mega_arcade_scores", personal, user=str(user_id))
+        board = Bot.getData("mega_arcade_leaderboard_" + game) or []
+        if not isinstance(board, list):
+            board = []
+        rows = []
+        for row in board:
+            if isinstance(row, dict) and str(row.get("user_id", "")) != str(user_id):
+                rows.append(row)
+        rows.append({"user_id": user_id, "score": score, "name": name, "photo": photo, "updated_at": int(time.time())})
+        rows.sort(key=lambda row: (-int(row.get("score", 0)), int(row.get("updated_at", 0))))
+        Bot.saveData("mega_arcade_leaderboard_" + game, rows[:100])
+    result = {"ok": True, "record": is_record, "best": max(previous, score), "verified": False, "verification": "client-reported"}
+elif action == "leaderboard":
+    game = str(data.get("game", ""))
+    if game not in games:
+        Api.setWebhookResult({"ok": False, "error": "bad_game"})
+        raise ReturnCommand
+    current_user = data.get("current_user")
+    if type(current_user) is not int or current_user <= 0:
+        current_user = None
+    board = Bot.getData("mega_arcade_leaderboard_" + game) or []
+    if not isinstance(board, list):
+        board = []
+    top = []
+    for row in board[:10]:
+        if not isinstance(row, dict):
+            continue
+        row_user = row.get("user_id")
+        if type(row_user) is not int or row_user <= 0:
+            continue
+        top.append({"id": libs.security.sha256(str(row_user) + ":" + secret)[:12], "name": str(row.get("name", "Игрок"))[:48], "photo": str(row.get("photo", ""))[:250], "score": int(row.get("score", 0)), "me": current_user == row_user})
+    result = {"ok": True, "game": game, "top": top, "verified": False, "verification": "client-reported"}
+else:
+    result = {"ok": False, "error": "unknown_action"}
+
+Api.setWebhookResult(result)
+raise ReturnCommand
