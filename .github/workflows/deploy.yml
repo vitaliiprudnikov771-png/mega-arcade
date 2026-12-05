@@ -171,6 +171,7 @@ jobs:
           import json
           import pathlib
           import re
+          import time
           import urllib.error
           import urllib.request
 
@@ -180,17 +181,41 @@ jobs:
               raise SystemExit("Share API URL is missing from config.js")
           base = match.group(1).rstrip("/")
 
-          with urllib.request.urlopen(base + "/healthz", timeout=120) as response:
-              health = json.loads(response.read().decode("utf-8"))
-              if response.status != 200 or health.get("ok") is not True:
-                  raise SystemExit("Share API health check failed")
-              if health.get("leaderboard_backend") != "telebot_creator" or health.get("leaderboard_configured") is not True:
-                  raise SystemExit("TBC leaderboard backend is not configured")
+          deadline = time.monotonic() + 120
+          health = None
+          last_health_error = "Share API did not become ready"
+          while time.monotonic() < deadline:
+              try:
+                  with urllib.request.urlopen(base + "/healthz", timeout=10) as response:
+                      health = json.loads(response.read().decode("utf-8"))
+                      if (
+                          response.status == 200
+                          and health.get("ok") is True
+                          and health.get("leaderboard_backend") == "telebot_creator"
+                          and health.get("leaderboard_configured") is True
+                      ):
+                          break
+                      last_health_error = "TBC backend is not configured yet"
+              except Exception as error:
+                  last_health_error = str(error)[:160]
+              time.sleep(5)
+          else:
+              raise SystemExit("Share API/TBC backend did not become ready: " + last_health_error)
 
-          with urllib.request.urlopen(base + "/api/leaderboard?game=drift", timeout=60) as response:
-              board = json.loads(response.read().decode("utf-8"))
-              if response.status != 200 or board.get("ok") is not True or board.get("game") != "drift" or not isinstance(board.get("top"), list):
-                  raise SystemExit("TBC leaderboard webhook smoke test failed")
+          board = None
+          last_board_error = "TBC leaderboard did not respond"
+          for _ in range(3):
+              try:
+                  with urllib.request.urlopen(base + "/api/leaderboard?game=drift", timeout=30) as response:
+                      board = json.loads(response.read().decode("utf-8"))
+                      if response.status == 200 and board.get("ok") is True and board.get("game") == "drift" and isinstance(board.get("top"), list):
+                          break
+                      last_board_error = "TBC leaderboard returned an invalid response"
+              except Exception as error:
+                  last_board_error = str(error)[:160]
+              time.sleep(5)
+          else:
+              raise SystemExit("TBC leaderboard webhook smoke test failed: " + last_board_error)
 
           request = urllib.request.Request(
               base + "/api/prepare-share",
