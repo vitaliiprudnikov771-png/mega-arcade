@@ -1,0 +1,28 @@
+secret = str(MEGA_ARCADE_API_SECRET or "")
+if not secret:
+    bot.sendMessage("MEGA ARCADE API secret is missing in .env.")
+    raise ReturnCommand
+webhook_url = libs.Webhook.getUrlFor("api_score")
+if not webhook_url:
+    bot.sendMessage("Could not generate the MEGA ARCADE webhook URL.")
+    raise ReturnCommand
+Bot.saveData("mega_arcade_score_webhook_url", webhook_url)
+payload = {"action": "health", "timestamp": int(time.time())}
+body = jsondumps(payload)
+signature = libs.security.hmac_sign(secret, body)
+try:
+    response = HTTP.post(webhook_url, data=body, headers={"Content-Type": "application/json", "X-Mega-Arcade-Signature": signature})
+    result = response.json()
+    invalid_response = HTTP.post(webhook_url, data=body, headers={"Content-Type": "application/json", "X-Mega-Arcade-Signature": "invalid"})
+    invalid_result = invalid_response.json()
+    health_data = result.get("result", {}) if isinstance(result, dict) else {}
+    invalid_data = invalid_result.get("result", {}) if isinstance(invalid_result, dict) else {}
+    status = {"ok": isinstance(health_data, dict) and health_data.get("ok") and health_data.get("storage") == "telebot_creator", "rejects_bad_signature": isinstance(invalid_data, dict) and not invalid_data.get("ok"), "checked_at": int(time.time())}
+    Bot.saveData("mega_arcade_score_webhook_health", status)
+    if status["ok"] and status["rejects_bad_signature"]:
+        bot.sendMessage("MEGA ARCADE TBC storage is connected; invalid signatures are rejected.")
+    else:
+        bot.sendMessage("MEGA ARCADE TBC webhook health/security check failed.")
+except Exception as error:
+    Bot.saveData("mega_arcade_score_webhook_health", {"ok": False, "error": str(error)[:160], "checked_at": int(time.time())})
+    bot.sendMessage("MEGA ARCADE webhook test failed: " + str(error)[:160])
