@@ -6,12 +6,14 @@ import time
 import unittest
 from urllib.parse import urlencode
 
+import share_api
 from aiohttp import ClientSession
 from aiohttp.test_utils import AioHTTPTestCase, unittest_run_loop
 
 from share_api import (
     DB, SESSION, Records, build_deep_link, build_prepared_result,
-    close_http_session, create_app, create_http_session, parse_score, validate_init_data,
+    close_http_session, create_app, create_http_session, notification_allowed,
+    parse_score, rate_limit_entry, validate_init_data,
 )
 
 TOKEN = "123456:TEST_TOKEN_FOR_UNIT_TESTS_ONLY"
@@ -31,6 +33,26 @@ def signed_init_data(user_id=42, *, token=TOKEN, auth_date=None):
     secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
     fields["hash"] = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
     return urlencode(fields)
+
+
+class RateLimitTests(unittest.TestCase):
+    def test_rate_limit_maps_are_bounded(self):
+        original_limit = share_api.MAX_RATE_KEYS
+        try:
+            share_api.MAX_RATE_KEYS = 2
+            prepare = {}
+            rate_limit_entry(prepare, 1, 1.0, 60).append(1.0)
+            rate_limit_entry(prepare, 2, 2.0, 60).append(2.0)
+            rate_limit_entry(prepare, 3, 3.0, 60).append(3.0)
+            self.assertLessEqual(len(prepare), 2)
+
+            notifications = {}
+            self.assertTrue(notification_allowed(notifications, (1, "drift"), 1.0))
+            self.assertTrue(notification_allowed(notifications, (2, "drift"), 2.0))
+            self.assertTrue(notification_allowed(notifications, (3, "drift"), 3.0))
+            self.assertLessEqual(len(notifications), 2)
+        finally:
+            share_api.MAX_RATE_KEYS = original_limit
 
 
 class ScoreValidationTests(unittest.TestCase):
@@ -199,6 +221,8 @@ class ApiRouteTests(AioHTTPTestCase):
         data = await response.json()
         self.assertEqual(response.status, 200)
         self.assertTrue(data["record"])
+        self.assertFalse(data["verified"])
+        self.assertEqual(data["verification"], "client-reported")
         method, payload = self.calls[-1]
         self.assertEqual(method, "sendMessage")
         self.assertEqual(payload["reply_markup"]["inline_keyboard"][0][0]["url"],
@@ -225,6 +249,8 @@ class ApiRouteTests(AioHTTPTestCase):
         response = await self.client.get("/api/leaderboard?game=drift")
         data = await response.json()
         self.assertEqual(response.status, 200)
+        self.assertFalse(data["verified"])
+        self.assertEqual(data["verification"], "client-reported")
         self.assertEqual(data["top"][0]["score"], 2400)
 
     @unittest_run_loop
