@@ -1,0 +1,2 @@
+app_url = "https://vitaliiprudnikov771-png.github.io/mega-arcade/"
+bot.sendMessage("<tg-emoji emoji-id=\"5345892905103932200\">🏆</tg-emoji> <b>MEGA ARCADE · ИГРОВОЙ КАТАЛОГ</b>\n\nОткрой портал и выбери игру. Доступны разные испытания, от классики до 3D.\n\n<tg-emoji emoji-id=\"5229014209186010988\">🎮</tg-emoji> Играй и открывай новые испытания!", parse_mode="HTML", reply_markup={"inline_keyboard":[[{"text":"🕹️ Открыть каталог","web_app":{"url":app_url}}]]})
