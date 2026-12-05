@@ -4,11 +4,19 @@ Target bot: `@SupersabeGame` (TBC bot ID `11890908`).
 
 ## Live command mapping
 
-- `api_score` — public webhook command. Accepts only signed requests from the Render Share API.
-- `/api_setup` — admin-only setup and health check. Generates the webhook URL, stores it in TBC Bot data, verifies a valid HMAC request, and confirms that invalid signatures are rejected.
-- `/api_selftest` — admin-only test helper. Uses a synthetic Telegram user ID, verifies submit + leaderboard, then restores the previous test-game board.
+Existing public commands are preserved and versioned in `bot/tbc/commands/`:
 
-Existing public commands are preserved: `/start`, `/games`, `/help`, `/about`, and `/handler_inline_query`.
+- `/start` → `commands/start.tpy`
+- `/games` → `commands/games.tpy`
+- `/help` → `commands/help.tpy`
+- `/about` → `commands/about.tpy`
+- `/handler_inline_query` → `commands/handler_inline_query.tpy`
+
+Added backend commands:
+
+- `api_score` → `api_score.tpy`: public webhook command. Accepts only signed requests from the Render Share API.
+- `/api_setup` → `api_setup.tpy`: admin-only setup and health check. Generates the webhook URL, stores it in TBC Bot data, verifies a valid HMAC request, and confirms that invalid signatures are rejected.
+- `/api_selftest` → `api_selftest.tpy`: admin-only test helper. Uses a synthetic Telegram user ID, verifies submit + leaderboard, then restores the previous test-game board.
 
 ## One-time setup
 
