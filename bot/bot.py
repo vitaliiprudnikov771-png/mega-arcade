@@ -26,6 +26,7 @@ GAME_TITLES = {
 
 DEFAULT_BOT_USERNAME = "SupersabeGame"
 DEFAULT_APP_SHORT_NAME = "play"
+BOT_CATALOG_SUMMARY = "15 игр в одном приложении"
 LOGGER = logging.getLogger("mega_arcade_bot")
 
 
