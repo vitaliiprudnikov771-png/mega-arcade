@@ -1,7 +1,6 @@
 import hashlib
 import hmac
 import json
-import tempfile
 import time
 import unittest
 from urllib.parse import urlencode
@@ -11,7 +10,7 @@ from aiohttp import ClientSession
 from aiohttp.test_utils import AioHTTPTestCase, unittest_run_loop
 
 from share_api import (
-    DB, SESSION, Records, build_deep_link, build_prepared_result,
+    SESSION, TBC_CALL, build_deep_link, build_prepared_result, sign_tbc_payload,
     close_http_session, create_app, create_http_session, notification_allowed,
     parse_score, rate_limit_entry, validate_init_data,
 )
@@ -108,28 +107,26 @@ class MessageAndRecordTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_deep_link("drift", 1, "not a username", "play")
 
-    def test_records_keep_only_personal_best(self):
-        with tempfile.TemporaryDirectory() as folder:
-            db = Records(f"{folder}/scores.sqlite3")
-            self.assertEqual(db.submit(42, "drift", 100, "Alex", ""), (True, 0))
-            self.assertEqual(db.submit(42, "drift", 90, "Alex", ""), (False, 100))
-            top = db.top("drift", TOKEN, 42)
-            self.assertEqual(top[0]["score"], 100)
-            self.assertTrue(top[0]["me"])
+    def test_tbc_payload_is_canonical_and_signed(self):
+        payload = {"score": 2400, "game": "drift", "action": "submit"}
+        body, signature = sign_tbc_payload(payload, "test-secret")
+        self.assertEqual(body, '{"action":"submit","game":"drift","score":2400}')
+        expected = hmac.new(b"test-secret", body.encode(), hashlib.sha256).hexdigest()
+        self.assertEqual(signature, expected)
 
 
 class LifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_http_session_lifecycle(self):
-        with tempfile.TemporaryDirectory() as folder:
-            app = create_app({
-                "bot_token": TOKEN, "bot_username": "SupersabeGame", "app_short_name": "play",
-                "allowed_origins": ORIGIN, "data_file": f"{folder}/records.sqlite3",
-            })
-            await create_http_session(app)
-            session = app[SESSION]
-            self.assertIsInstance(session, ClientSession)
-            await close_http_session(app)
-            self.assertTrue(session.closed)
+        app = create_app({
+            "bot_token": TOKEN, "bot_username": "SupersabeGame", "app_short_name": "play",
+            "allowed_origins": ORIGIN, "tbc_score_webhook_url": "https://tbc.example/webhook",
+            "tbc_api_secret": "test-secret",
+        })
+        await create_http_session(app)
+        session = app[SESSION]
+        self.assertIsInstance(session, ClientSession)
+        await close_http_session(app)
+        self.assertTrue(session.closed)
 
 
 class ApiRouteTests(AioHTTPTestCase):
@@ -141,16 +138,29 @@ class ApiRouteTests(AioHTTPTestCase):
             return {"message_id": 123}
 
         self.calls = []
-        self.temp_dir = tempfile.TemporaryDirectory()
-        path = f"{self.temp_dir.name}/scores.sqlite3"
+        self.tbc_calls = []
+
+        async def fake_tbc(_session, url, secret, payload):
+            self.tbc_calls.append((url, secret, payload))
+            if payload["action"] == "submit":
+                return {"ok": True, "record": True, "best": payload["score"]}
+            if payload["action"] == "leaderboard":
+                return {
+                    "ok": True, "game": payload["game"], "verified": False,
+                    "verification": "client-reported",
+                    "top": [{"id": "hash42", "name": "Test Player", "photo": "", "score": 2400,
+                             "me": payload.get("current_user") == 42}],
+                }
+            if payload["action"] == "fail":
+                raise RuntimeError("TBC unavailable")
+            return {"ok": True}
+
         config = {
             "bot_token": TOKEN, "bot_username": "SupersabeGame", "app_short_name": "play",
-            "allowed_origins": ORIGIN, "data_file": path,
+            "allowed_origins": ORIGIN, "tbc_score_webhook_url": "https://tbc.example/webhook",
+            "tbc_api_secret": "test-secret",
         }
-        return create_app(config, telegram_request=fake_telegram, records=Records(path))
-
-    async def tearDownAsync(self):
-        self.temp_dir.cleanup()
+        return create_app(config, telegram_request=fake_telegram, tbc_request=fake_tbc)
 
     @unittest_run_loop
     async def test_prepare_share_returns_id_and_game_button(self):
@@ -223,6 +233,11 @@ class ApiRouteTests(AioHTTPTestCase):
         self.assertTrue(data["record"])
         self.assertFalse(data["verified"])
         self.assertEqual(data["verification"], "client-reported")
+        self.assertEqual(self.tbc_calls[0][0], "https://tbc.example/webhook")
+        self.assertEqual(self.tbc_calls[0][1], "test-secret")
+        self.assertEqual(self.tbc_calls[0][2]["action"], "submit")
+        self.assertEqual(self.tbc_calls[0][2]["user_id"], 42)
+        self.assertEqual(self.tbc_calls[0][2]["score"], 2400)
         method, payload = self.calls[-1]
         self.assertEqual(method, "sendMessage")
         self.assertEqual(payload["reply_markup"]["inline_keyboard"][0][0]["url"],
@@ -245,13 +260,30 @@ class ApiRouteTests(AioHTTPTestCase):
 
     @unittest_run_loop
     async def test_leaderboard_returns_saved_rows(self):
-        self.client.app[DB].submit(42, "drift", 2400, "Test Player", "")
         response = await self.client.get("/api/leaderboard?game=drift")
         data = await response.json()
         self.assertEqual(response.status, 200)
         self.assertFalse(data["verified"])
         self.assertEqual(data["verification"], "client-reported")
         self.assertEqual(data["top"][0]["score"], 2400)
+        self.assertEqual(self.tbc_calls[-1][2], {"action": "leaderboard", "game": "drift", "current_user": None})
+
+    @unittest_run_loop
+    async def test_leaderboard_post_uses_user_from_validated_init_data(self):
+        response = await self.client.post(
+            "/api/leaderboard",
+            json={"initData": signed_init_data(user_id=99), "game": "drift", "user_id": 1},
+        )
+        self.assertEqual(response.status, 200)
+        self.assertEqual(self.tbc_calls[-1][2]["current_user"], 99)
+
+    @unittest_run_loop
+    async def test_health_reports_tbc_storage_configuration(self):
+        response = await self.client.get("/healthz")
+        data = await response.json()
+        self.assertTrue(data["ok"])
+        self.assertTrue(data["leaderboard_configured"])
+        self.assertEqual(data["leaderboard_backend"], "telebot_creator")
 
     @unittest_run_loop
     async def test_health_endpoint_is_public(self):
