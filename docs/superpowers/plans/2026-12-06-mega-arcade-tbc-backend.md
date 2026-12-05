@@ -40,3 +40,23 @@ Execution: inline, no subagent tool is available.
 - Verify TBC command errors and run the existing `/start` and `/games` commands without changing their source.
 - Verify GitHub Pages deploy and all 15 game modules / 16 HTML entry points.
 - Final review: self-review the complete diff because this harness has no independent reviewer subagent.
+
+## Execution status (2026-12-06)
+
+- [x] TBC bot ownership confirmed; existing five public commands preserved and their source exported into `bot/tbc/commands/`.
+- [x] TBC `api_score` webhook installed; HMAC and 90-second timestamp checks validated with the live TBC validator.
+- [x] TBC `/api_setup` health test passed; valid signatures accepted and invalid signatures rejected.
+- [x] TBC `/api_selftest` passed submit + leaderboard + cleanup using a synthetic user; no test score was left on the public board.
+- [x] Render Share API now proxies leaderboard reads/writes to TBC and no longer relies on ephemeral SQLite.
+- [x] Render bot polling opt-out implemented and `BOT_POLLING_ENABLED=false` configured.
+- [x] V4 archive sync job added so the actual Render runtime copy receives the polling opt-out code.
+- [x] CI path filters, archive equality checks, TBC source checks, and deploy smoke checks updated.
+- [ ] Merge PR after final CI/self-review.
+- [ ] Confirm Render main bot service starts the synchronized archive in polling-disabled mode.
+- [ ] Deploy Share API from the Render deployment branch and verify a live Render → TBC leaderboard read.
+- [ ] Re-register TBC Telegram webhook after the duplicate Render poller is disabled.
+- [ ] Confirm GitHub Pages deployment succeeds after the Share API becomes ready.
+
+## Review note
+
+No independent reviewer subagent is available in this chat. The final diff is being checked directly, and CI plus live TBC round-trip tests are used as independent verification signals where possible.
