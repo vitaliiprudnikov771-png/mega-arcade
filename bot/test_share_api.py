@@ -278,6 +278,14 @@ class ApiRouteTests(AioHTTPTestCase):
         self.assertEqual(self.tbc_calls[-1][2]["current_user"], 99)
 
     @unittest_run_loop
+    async def test_leaderboard_fails_closed_when_tbc_is_unavailable(self):
+        async def broken_tbc(_session, _url, _secret, _payload):
+            raise RuntimeError("TBC unavailable")
+        self.client.app[TBC_CALL] = broken_tbc
+        response = await self.client.get("/api/leaderboard?game=drift")
+        self.assertEqual(response.status, 502)
+        self.assertEqual((await response.json())["error"], "tbc_unavailable")
+    @unittest_run_loop
     async def test_health_reports_tbc_storage_configuration(self):
         response = await self.client.get("/healthz")
         data = await response.json()
