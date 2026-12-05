@@ -82,6 +82,7 @@ jobs:
           cp "$GITHUB_WORKSPACE/source-overrides/config.js" "$src/config.js"
 
           python3 - "$GITHUB_WORKSPACE/mega-arcade-v4.zip" <<'PY'
+          import pathlib
           import sys
           import zipfile
           with zipfile.ZipFile(sys.argv[1]) as archive:
