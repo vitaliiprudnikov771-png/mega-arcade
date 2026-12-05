@@ -17,6 +17,9 @@ on:
       - ".github/workflows/**"
       - "mega-arcade-v4.zip"
       - "source-overrides/**"
+      - "bot/**"
+      - "tests/**"
+      - "docs/**"
 
 permissions:
   contents: read
