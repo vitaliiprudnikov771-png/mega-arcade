@@ -1,0 +1,94 @@
+# TBC: /handler_inline_query
+# Только формат g_<game_id>_<score>.
+# Любой некорректный запрос возвращает пустой список.
+
+GAMES = {
+    "tanks": "Cyber Tanks",
+    "snake": "Snake",
+    "flapper": "Neon Flapper",
+    "invaders": "Neon Invaders",
+    "cubehole": "Cube Hole",
+    "memory": "Memory",
+    "g2048": "2048",
+    "colorsort": "Color Sort",
+    "stack": "Stack",
+    "skyjumper": "Sky Jumper",
+    "drift": "Neon Drift",
+    "runner": "Neon Runner",
+    "basement": "Basement Escape",
+    "ghosthunt": "Ghost Hunter",
+    "tactics": "Neon Tactics"
+}
+
+GAME_UNITS = {
+    "tanks": "очк.",
+    "snake": "очк.",
+    "flapper": "очк.",
+    "invaders": "очк.",
+    "cubehole": "очк.",
+    "memory": "очк.",
+    "g2048": "очк.",
+    "colorsort": "ур.",
+    "stack": "блок.",
+    "skyjumper": "м",
+    "drift": "очк.",
+    "runner": "м",
+    "basement": "ур.",
+    "ghosthunt": "волн",
+    "tactics": "побед"
+}
+
+results = []
+query_text = str(message.query or "").strip()
+parts = query_text.split("_")
+
+if len(parts) == 3 and parts[0] == "g":
+    game_id = parts[1]
+    score_text = parts[2]
+
+    score_is_valid = len(score_text) > 0 and len(score_text) <= 15
+
+    for character in score_text:
+        if character not in "0123456789":
+            score_is_valid = False
+
+    if score_is_valid and game_id in GAMES:
+        score = int(score_text)
+        score_display = str(score)
+        unit = GAME_UNITS.get(game_id, "")
+
+        if unit:
+            score_display = score_display + " " + unit
+
+        start_param = "g_" + game_id + "_" + str(score)
+        app_url = "https://t.me/SupersabeGame/play?startapp=" + start_param
+
+        share_text = (
+            "🏆 Я набрал " + score_display +
+            " в " + GAMES[game_id] + "!\n"
+            "Побей мой рекорд в MEGA ARCADE!"
+        )
+
+        results = [{
+            "type": "article",
+            "id": game_id + "_" + str(score),
+            "title": "🎮 " + GAMES[game_id],
+            "description": "Мой результат: " + score_display,
+            "input_message_content": {
+                "message_text": share_text
+            },
+            "reply_markup": {
+                "inline_keyboard": [[{
+                    "text": "🎮 Играть",
+                    "url": app_url
+                }]]
+            }
+        }]
+
+# Ровно один ответ на каждый inline-запрос.
+bot.answerInlineQuery(
+    inline_query_id=message.id,
+    results=results,
+    cache_time=0,
+    is_personal=True
+)

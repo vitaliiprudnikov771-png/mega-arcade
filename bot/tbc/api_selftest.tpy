@@ -1,0 +1,34 @@
+url = Bot.getData("mega_arcade_score_webhook_url") or ""
+secret = str(MEGA_ARCADE_API_SECRET or "")
+if not url or not secret:
+    bot.sendMessage("MEGA ARCADE self-test is not configured.")
+    raise ReturnCommand
+test_user = 99999999999
+old_board = Bot.getData("mega_arcade_leaderboard_drift") or []
+old_personal = User.getData("mega_arcade_scores", user=str(test_user))
+submit_payload = {"action": "submit", "user_id": test_user, "game": "drift", "score": 12345, "name": "MEGA ARCADE TEST", "photo": "", "timestamp": int(time.time())}
+submit_body = jsondumps(submit_payload)
+submit_sig = libs.security.hmac_sign(secret, submit_body)
+status = {"submit": False, "leaderboard": False}
+try:
+    submit_response = HTTP.post(url, data=submit_body, headers={"Content-Type": "application/json", "X-Mega-Arcade-Signature": submit_sig})
+    submit_outer = submit_response.json()
+    submit_result = submit_outer.get("result", {}) if isinstance(submit_outer, dict) else {}
+    status["submit"] = isinstance(submit_result, dict) and submit_result.get("ok") and submit_result.get("record") and submit_result.get("best") == 12345
+    board_payload = {"action": "leaderboard", "game": "drift", "current_user": test_user, "timestamp": int(time.time())}
+    board_body = jsondumps(board_payload)
+    board_sig = libs.security.hmac_sign(secret, board_body)
+    board_response = HTTP.post(url, data=board_body, headers={"Content-Type": "application/json", "X-Mega-Arcade-Signature": board_sig})
+    board_outer = board_response.json()
+    board_result = board_outer.get("result", {}) if isinstance(board_outer, dict) else {}
+    status["leaderboard"] = isinstance(board_result, dict) and board_result.get("ok") and any(row.get("me") and row.get("score") == 12345 for row in board_result.get("top", []))
+except Exception as error:
+    status["error"] = str(error)[:160]
+finally:
+    Bot.saveData("mega_arcade_leaderboard_drift", old_board)
+    User.saveData("mega_arcade_scores", old_personal or {}, user=str(test_user))
+Bot.saveData("mega_arcade_tbc_selftest", status)
+if status.get("submit") and status.get("leaderboard"):
+    bot.sendMessage("MEGA ARCADE TBC storage passed submit, leaderboard, and cleanup tests.")
+else:
+    bot.sendMessage("MEGA ARCADE TBC self-test failed: " + str(status))

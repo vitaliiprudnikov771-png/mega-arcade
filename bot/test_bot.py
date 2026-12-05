@@ -4,8 +4,21 @@ from bot import (
     GAME_TITLES,
     build_mini_app_url,
     build_result_text,
+    telegram_polling_enabled,
     parse_inline_payload,
 )
+
+
+class TelegramPollingModeTests(unittest.TestCase):
+    def test_polling_is_enabled_by_default(self):
+        self.assertTrue(telegram_polling_enabled(None))
+        self.assertTrue(telegram_polling_enabled("true"))
+        self.assertTrue(telegram_polling_enabled("1"))
+
+    def test_polling_can_be_disabled_for_telebot_creator(self):
+        for value in ("false", "0", "off", "no", " disabled "):
+            with self.subTest(value=value):
+                self.assertFalse(telegram_polling_enabled(value))
 
 
 class InlinePayloadTests(unittest.TestCase):

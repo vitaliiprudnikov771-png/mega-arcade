@@ -17,16 +17,47 @@ on:
       - ".github/workflows/**"
       - "mega-arcade-v4.zip"
       - "source-overrides/**"
+      - "bot/**"
+      - "tests/**"
+      - "docs/**"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
-  validate:
+  sync_archive:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: Checkout pull request branch
         uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+      - name: Synchronize Render bot source into V4 archive
+        run: python3 scripts/sync_bot_archive.py
+      - name: Commit synchronized archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- mega-arcade-v4.zip; then
+            echo "Archive already synchronized."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add mega-arcade-v4.zip
+          git commit -m "build: sync bot runtime into V4 archive"
+          git push origin "HEAD:${GITHUB_HEAD_REF}"
+
+  validate:
+    needs: sync_archive
+    if: always() && (needs.sync_archive.result == 'success' || needs.sync_archive.result == 'skipped')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout synchronized source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.ref || github.sha }}
 
       - name: Validate archive and source
         shell: bash
@@ -51,6 +82,7 @@ jobs:
           cp "$GITHUB_WORKSPACE/source-overrides/config.js" "$src/config.js"
 
           python3 - "$GITHUB_WORKSPACE/mega-arcade-v4.zip" <<'PY'
+          import pathlib
           import sys
           import zipfile
           with zipfile.ZipFile(sys.argv[1]) as archive:
@@ -58,10 +90,19 @@ jobs:
               bad = [name for name in names if "/.git/" in name or "/__pycache__/" in name or name.endswith((".pyc", ".pyo"))]
               if bad:
                   raise SystemExit("V4 archive contains repository metadata or Python cache: " + ", ".join(bad[:10]))
-              bot = archive.read("mega-arcade/bot/bot.py").decode("utf-8")
-              if "15 игр в одном приложении" not in bot:
-                  raise SystemExit("V4 bot greeting must report all 15 games.")
-          print("V4 archive is clean and its bot greeting matches the catalog.")
+              bot = archive.read("mega-arcade/bot/bot.py")
+              root_bot = pathlib.Path("bot/bot.py").read_bytes()
+              if bot != root_bot:
+                  raise SystemExit("V4 archive bot runtime is stale; it must match bot/bot.py.")
+          tbc_start = pathlib.Path("bot/tbc/commands/start.tpy").read_text(encoding="utf-8")
+          tbc_inline = pathlib.Path("bot/tbc/commands/handler_inline_query.tpy").read_text(encoding="utf-8")
+          if "https://vitaliiprudnikov771-png.github.io/mega-arcade/" not in tbc_start:
+              raise SystemExit("TBC /start must open the published MEGA ARCADE Mini App.")
+          required_games = ("tanks", "snake", "flapper", "invaders", "cubehole", "memory", "g2048", "colorsort", "stack", "skyjumper", "drift", "runner", "basement", "ghosthunt", "tactics")
+          missing_games = [game for game in required_games if ('"' + game + '"') not in tbc_inline]
+          if missing_games:
+              raise SystemExit("TBC inline handler is missing games: " + ", ".join(missing_games))
+          print("V4 archive is clean, its bot runtime is synchronized, and TBC sources cover the Mini App and all 15 games.")
           PY
 
           echo "=== JavaScript syntax ==="

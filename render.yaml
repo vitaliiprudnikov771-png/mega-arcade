@@ -16,5 +16,7 @@ services:
         value: play
       - key: ALLOWED_ORIGINS
         value: https://vitaliiprudnikov771-png.github.io
-      - key: DATA_FILE
-        value: /tmp/mega-arcade-records.sqlite3
+      - key: TBC_SCORE_WEBHOOK_URL
+        sync: false
+      - key: TBC_API_SECRET
+        sync: false

@@ -26,7 +26,14 @@ GAME_TITLES = {
 
 DEFAULT_BOT_USERNAME = "SupersabeGame"
 DEFAULT_APP_SHORT_NAME = "play"
+BOT_CATALOG_SUMMARY = "15 игр в одном приложении"
 LOGGER = logging.getLogger("mega_arcade_bot")
+
+
+def telegram_polling_enabled(value: str | None = None) -> bool:
+    """Return whether this process may own Telegram getUpdates/webhook state."""
+    configured = os.getenv("BOT_POLLING_ENABLED", "true") if value is None else value
+    return str(configured).strip().lower() not in {"0", "false", "off", "no", "disabled"}
 
 
 def parse_inline_payload(query: str) -> Optional[tuple[str, int]]:
@@ -108,8 +115,34 @@ async def health_handler(reader: asyncio.StreamReader, writer: asyncio.StreamWri
 
 
 async def main() -> None:
+    health_server = None
+    port_value = os.getenv("PORT", "").strip()
+    if port_value:
+        port = int(port_value)
+        health_server = await asyncio.start_server(
+            health_handler,
+            host="0.0.0.0",
+            port=port,
+        )
+        LOGGER.info("Health endpoint listening on 0.0.0.0:%s", port)
+
+    if not telegram_polling_enabled():
+        LOGGER.info(
+            "Telegram polling disabled; Telebot Creator owns Telegram updates."
+        )
+        try:
+            await asyncio.Event().wait()
+        finally:
+            if health_server is not None:
+                health_server.close()
+                await health_server.wait_closed()
+        return
+
     token = os.getenv("BOT_TOKEN", "").strip()
     if not token:
+        if health_server is not None:
+            health_server.close()
+            await health_server.wait_closed()
         raise SystemExit("BOT_TOKEN environment variable is required")
 
     from aiogram import Bot, Dispatcher, Router
@@ -165,17 +198,6 @@ async def main() -> None:
         )
 
     dispatcher.include_router(router)
-
-    health_server = None
-    port_value = os.getenv("PORT", "").strip()
-    if port_value:
-        port = int(port_value)
-        health_server = await asyncio.start_server(
-            health_handler,
-            host="0.0.0.0",
-            port=port,
-        )
-        LOGGER.info("Health endpoint listening on 0.0.0.0:%s", port)
 
     try:
         await bot.delete_webhook(drop_pending_updates=True)
