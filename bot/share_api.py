@@ -7,11 +7,8 @@ import json
 import logging
 import os
 import re
-import sqlite3
 import time
 import uuid
-from contextlib import contextmanager
-from pathlib import Path
 from urllib.parse import parse_qsl
 
 from aiohttp import ClientSession, ClientTimeout, web
@@ -40,7 +37,8 @@ MAX_RATE_KEYS = 5_000
 
 SETTINGS = web.AppKey("settings", dict)
 ORIGINS = web.AppKey("origins", set)
-DB = web.AppKey("records", object)
+TBC_CALL = web.AppKey("tbc_call", object)
+SUBMIT_RATE = web.AppKey("submit_rate", dict)
 TG_CALL = web.AppKey("telegram_call", object)
 SESSION = web.AppKey("http_session", object)
 PREP_RATE = web.AppKey("prepare_rate", dict)
@@ -160,66 +158,42 @@ def build_prepared_result(user: dict, game: str, score: int, username: str, shor
     }
 
 
-class Records:
-    def __init__(self, path: str):
-        self.path = path
-        with self.connect() as db:
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS records (
-                    user_id INTEGER NOT NULL,
-                    game TEXT NOT NULL,
-                    score INTEGER NOT NULL,
-                    name TEXT NOT NULL,
-                    photo TEXT NOT NULL DEFAULT '',
-                    updated_at INTEGER NOT NULL,
-                    PRIMARY KEY (user_id, game)
-                )
-            """)
+def sign_tbc_payload(payload: dict, secret: str) -> tuple[str, str]:
+    """Serialize a stable JSON body and sign it for the TBC webhook."""
+    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    signature = hmac.new(secret.encode("utf-8"), body.encode("utf-8"), hashlib.sha256).hexdigest()
+    return body, signature
 
-    @contextmanager
-    def connect(self):
-        if self.path != ":memory:":
-            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        db = sqlite3.connect(self.path, timeout=10)
-        db.row_factory = sqlite3.Row
-        try:
-            yield db
-            db.commit()
-        except Exception:
-            db.rollback()
-            raise
-        finally:
-            db.close()
 
-    def submit(self, uid: int, game: str, score: int, name: str, photo: str) -> tuple[bool, int]:
-        with self.connect() as db:
-            row = db.execute(
-                "SELECT score FROM records WHERE user_id=? AND game=?", (uid, game)
-            ).fetchone()
-            previous = int(row["score"]) if row else 0
-            if score > previous:
-                db.execute("""
-                    INSERT INTO records VALUES (?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(user_id, game) DO UPDATE SET
-                    score=excluded.score, name=excluded.name,
-                    photo=excluded.photo, updated_at=excluded.updated_at
-                """, (uid, game, score, name[:64], photo[:500], int(time.time())))
-                return True, previous
-            return False, previous
+async def tbc_webhook_call(session: ClientSession, url: str, secret: str, payload: dict) -> dict:
+    """Call the TBC webhook and unwrap its platform response envelope."""
+    request_payload = dict(payload)
+    request_payload["timestamp"] = int(time.time())
+    body, signature = sign_tbc_payload(request_payload, secret)
+    async with session.post(
+        url,
+        data=body.encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "X-Mega-Arcade-Signature": signature,
+        },
+    ) as response:
+        envelope = await response.json(content_type=None)
+        if response.status >= 400 or not isinstance(envelope, dict) or not envelope.get("ok"):
+            raise RuntimeError("TBC webhook transport failed")
+        result = envelope.get("result")
+        if not isinstance(result, dict) or not result.get("ok"):
+            raise RuntimeError("TBC webhook rejected the request")
+        return result
 
-    def top(self, game: str, token: str, current_user: int | None = None) -> list[dict]:
-        with self.connect() as db:
-            rows = db.execute(
-                "SELECT user_id, score, name, photo FROM records WHERE game=? "
-                "ORDER BY score DESC, updated_at ASC LIMIT 10", (game,)
-            ).fetchall()
-        return [{
-            "id": hashlib.sha256(f"{row['user_id']}:{token}".encode()).hexdigest()[:12],
-            "name": row["name"] or "Игрок",
-            "photo": row["photo"] or "",
-            "score": int(row["score"]),
-            "me": current_user is not None and int(row["user_id"]) == current_user,
-        } for row in rows]
+
+async def request_tbc(request: web.Request, payload: dict) -> dict:
+    settings = request.app[SETTINGS]
+    url = settings.get("tbc_score_webhook_url", "")
+    secret = settings.get("tbc_api_secret", "")
+    if not url or not secret:
+        raise RuntimeError("TBC leaderboard backend is not configured")
+    return await request.app[TBC_CALL](request.app[SESSION], url, secret, payload)
 
 
 async def telegram_call(session: ClientSession, token: str, method: str, payload: dict) -> dict:
@@ -267,8 +241,15 @@ def require_settings(request: web.Request) -> dict:
     return settings
 
 
-async def health(_: web.Request) -> web.Response:
-    return web.json_response({"ok": True, "service": "mega-arcade-share-api"})
+async def health(request: web.Request) -> web.Response:
+    settings = request.app[SETTINGS]
+    configured = bool(settings.get("tbc_score_webhook_url") and settings.get("tbc_api_secret"))
+    return web.json_response({
+        "ok": True,
+        "service": "mega-arcade-share-api",
+        "leaderboard_backend": "telebot_creator",
+        "leaderboard_configured": configured,
+    })
 
 
 async def options(_: web.Request) -> web.Response:
@@ -341,10 +322,32 @@ async def submit_result(request: web.Request) -> web.Response:
     user = init["user"]
     uid = int(user["id"])
     name = " ".join(str(user.get("first_name") or user.get("username") or "Игрок").split())[:64]
-    is_record, previous = request.app[DB].submit(uid, game, score, name, str(user.get("photo_url") or ""))
+    now = time.monotonic()
+    submit_stamps = rate_limit_entry(request.app[SUBMIT_RATE], uid, now, 60)
+    if len(submit_stamps) >= 10:
+        return web.json_response({"ok": False, "error": "rate_limited"}, status=429)
+    submit_stamps.append(now)
+
+    try:
+        stored = await request_tbc(request, {
+            "action": "submit",
+            "user_id": uid,
+            "game": game,
+            "score": score,
+            "name": name,
+            "photo": str(user.get("photo_url") or ""),
+        })
+    except Exception as exc:
+        LOG.warning("TBC leaderboard submit failed: %s", str(exc)[:160])
+        return web.json_response({"ok": False, "error": "tbc_unavailable"}, status=502)
+
+    is_record = bool(stored.get("record"))
+    best = stored.get("best", score)
+    if type(best) is not int or best < score:
+        best = score
     if not is_record:
         return web.json_response({
-            "ok": True, "record": False, "best": previous,
+            "ok": True, "record": False, "best": best,
             "verified": False, "verification": "client-reported",
         })
 
@@ -368,7 +371,7 @@ async def submit_result(request: web.Request) -> web.Response:
         except Exception as exc:
             LOG.info("Record notice not sent to user %s: %s", uid, str(exc)[:160])
     return web.json_response({
-        "ok": True, "record": True, "sent": sent, "best": score,
+        "ok": True, "record": True, "sent": sent, "best": best,
         "verified": False, "verification": "client-reported",
     })
 
@@ -392,10 +395,22 @@ async def leaderboard(request: web.Request) -> web.Response:
         game = request.query.get("game", "")
     if game not in GAMES:
         return web.json_response({"ok": False, "error": "bad_game"}, status=400)
+    try:
+        stored = await request_tbc(request, {
+            "action": "leaderboard",
+            "game": game,
+            "current_user": current_user,
+        })
+    except Exception as exc:
+        LOG.warning("TBC leaderboard read failed: %s", str(exc)[:160])
+        return web.json_response({"ok": False, "error": "tbc_unavailable"}, status=502)
+    top = stored.get("top", [])
+    if not isinstance(top, list):
+        top = []
     return web.json_response({
         "ok": True, "game": game,
         "verified": False, "verification": "client-reported",
-        "top": request.app[DB].top(game, settings["bot_token"], current_user),
+        "top": top[:10],
     })
 
 
@@ -409,22 +424,24 @@ async def close_http_session(app: web.Application) -> None:
         await session.close()
 
 
-def create_app(settings: dict | None = None, *, telegram_request=None, records: Records | None = None) -> web.Application:
+def create_app(settings: dict | None = None, *, telegram_request=None, tbc_request=None) -> web.Application:
     env = os.environ
     config = settings or {
         "bot_token": env.get("BOT_TOKEN", "").strip(),
         "bot_username": env.get("BOT_USERNAME", "SupersabeGame").strip().lstrip("@"),
         "app_short_name": env.get("APP_SHORT_NAME", "play").strip(),
         "allowed_origins": env.get("ALLOWED_ORIGINS", "https://vitaliiprudnikov771-png.github.io"),
-        "data_file": env.get("DATA_FILE", "/tmp/mega-arcade-records.sqlite3"),
+        "tbc_score_webhook_url": env.get("TBC_SCORE_WEBHOOK_URL", "").strip(),
+        "tbc_api_secret": env.get("TBC_API_SECRET", "").strip(),
     }
     origins = {item.strip().rstrip("/") for item in config.get("allowed_origins", "").split(",") if item.strip()}
     app = web.Application(middlewares=[cors], client_max_size=16 * 1024)
     app[SETTINGS] = config
     app[ORIGINS] = origins
-    app[DB] = records or Records(config.get("data_file", "/tmp/mega-arcade-records.sqlite3"))
     app[TG_CALL] = telegram_request or telegram_call
+    app[TBC_CALL] = tbc_request or tbc_webhook_call
     app[PREP_RATE] = {}
+    app[SUBMIT_RATE] = {}
     app[NOTIFY_RATE] = {}
     if telegram_request is None:
         app.on_startup.append(create_http_session)
