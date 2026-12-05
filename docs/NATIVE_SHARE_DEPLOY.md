@@ -44,7 +44,12 @@ Use Telegram 8.0 or newer:
 
 A browser-only test cannot prove the Telegram-native picker or real Bot API permission flow. Those two checks require an actual Telegram Mini App session with valid `initData` and a deployed bot token.
 
-## Storage note
+## Score integrity and storage
+
+Scores submitted to `POST /api/result` are **client-reported**, not cryptographically verified. Telegram `initData` proves the Telegram user identity, but it does not prove that a score was earned legitimately inside a browser game. The API explicitly returns `verified: false` and `verification: "client-reported"` for submitted records and leaderboard responses. Do not use this leaderboard for prizes, purchases, or competitive rankings. Strong anti-cheat requires server-authoritative game simulation or replay validation designed per game; a generic API-side check cannot provide that guarantee.
+
+
+### Storage durability
 
 The included Render Free configuration stores SQLite data under `/tmp`. Render documents that free web services sleep after 15 minutes without inbound traffic and lose local filesystem changes when they sleep, restart or redeploy. The share-message flow can still be tested, but a durable global leaderboard needs a persistent database such as PostgreSQL or a persistent disk on a supported plan. Do not treat the free-tier SQLite file as durable production storage.
 

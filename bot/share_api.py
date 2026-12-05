@@ -36,6 +36,7 @@ GAMES = {
 }
 MAX_SCORE = 1_000_000_000
 MAX_INIT_AGE = 86_400
+MAX_RATE_KEYS = 5_000
 
 SETTINGS = web.AppKey("settings", dict)
 ORIGINS = web.AppKey("origins", set)
@@ -70,12 +71,57 @@ def validate_init_data(raw: str, token: str, *, now: int | None = None) -> dict 
         if not user_raw:
             return None
         user = json.loads(user_raw)
-        if not isinstance(user, dict) or not isinstance(user.get("id"), int) or user["id"] <= 0:
+        if not isinstance(user, dict) or type(user.get("id")) is not int or user["id"] <= 0:
             return None
         values["user"] = user
         return values
     except (ValueError, TypeError, json.JSONDecodeError):
         return None
+
+
+def parse_score(raw: object, *, allow_zero: bool) -> int:
+    """Accept only JSON integers; never silently truncate floats or accept booleans."""
+    if type(raw) is not int:
+        raise ValueError("score must be an integer")
+    minimum = 0 if allow_zero else 1
+    if not minimum <= raw <= MAX_SCORE:
+        raise ValueError("score is outside the allowed range")
+    return raw
+
+
+def rate_limit_entry(limits: dict, key: object, now: float, window: int) -> list[float]:
+    """Return a user's active timestamps while keeping the per-process map bounded."""
+    active = [stamp for stamp in limits.get(key, []) if now - stamp < window]
+    if active:
+        limits[key] = active
+    else:
+        limits.pop(key, None)
+    if key not in limits and len(limits) >= MAX_RATE_KEYS:
+        stale = [candidate for candidate, stamps in limits.items()
+                 if not stamps or now - stamps[-1] >= window]
+        for candidate in stale:
+            limits.pop(candidate, None)
+        if len(limits) >= MAX_RATE_KEYS:
+            oldest = min(limits, key=lambda candidate: limits[candidate][-1])
+            limits.pop(oldest, None)
+    return limits.setdefault(key, [])
+
+
+def notification_allowed(limits: dict, key: object, now: float, window: int = 60) -> bool:
+    """Apply a bounded per-user/game notification cooldown."""
+    previous = limits.get(key)
+    if previous is not None and now - previous < window:
+        return False
+    limits.pop(key, None)
+    if key not in limits and len(limits) >= MAX_RATE_KEYS:
+        stale = [candidate for candidate, stamp in limits.items() if now - stamp >= window]
+        for candidate in stale:
+            limits.pop(candidate, None)
+        if len(limits) >= MAX_RATE_KEYS:
+            oldest = min(limits, key=limits.get)
+            limits.pop(oldest, None)
+    limits[key] = now
+    return True
 
 
 def build_deep_link(game: str, score: int, username: str, short_name: str) -> str:
@@ -237,10 +283,7 @@ async def prepare_share(request: web.Request) -> web.Response:
             raise ValueError("JSON object required")
         init = validate_init_data(str(body.get("initData", "")), settings["bot_token"])
         game = str(body.get("game", ""))
-        raw_score = body.get("score", 0)
-        if isinstance(raw_score, bool):
-            raise ValueError("invalid score")
-        score = int(raw_score)
+        score = parse_score(body.get("score", 0), allow_zero=True)
     except (ValueError, TypeError, json.JSONDecodeError):
         return web.json_response({"ok": False, "error": "bad_request"}, status=400)
     if init is None:
@@ -251,10 +294,10 @@ async def prepare_share(request: web.Request) -> web.Response:
     uid = int(init["user"]["id"])
     now = time.monotonic()
     limits = request.app[PREP_RATE]
-    limits[uid] = [stamp for stamp in limits.get(uid, []) if now - stamp < 60]
-    if len(limits[uid]) >= 20:
+    user_stamps = rate_limit_entry(limits, uid, now, 60)
+    if len(user_stamps) >= 20:
         return web.json_response({"ok": False, "error": "rate_limited"}, status=429)
-    limits[uid].append(now)
+    user_stamps.append(now)
 
     try:
         prepared = await request.app[TG_CALL](
@@ -287,10 +330,7 @@ async def submit_result(request: web.Request) -> web.Response:
             raise ValueError("JSON object required")
         init = validate_init_data(str(body.get("initData", "")), settings["bot_token"])
         game = str(body.get("game", ""))
-        raw_score = body.get("score", -1)
-        if isinstance(raw_score, bool):
-            raise ValueError("invalid score")
-        score = int(raw_score)
+        score = parse_score(body.get("score", -1), allow_zero=False)
     except (ValueError, TypeError, json.JSONDecodeError):
         return web.json_response({"ok": False, "error": "bad_request"}, status=400)
     if init is None:
@@ -303,15 +343,16 @@ async def submit_result(request: web.Request) -> web.Response:
     name = " ".join(str(user.get("first_name") or user.get("username") or "Игрок").split())[:64]
     is_record, previous = request.app[DB].submit(uid, game, score, name, str(user.get("photo_url") or ""))
     if not is_record:
-        return web.json_response({"ok": True, "record": False, "best": previous})
+        return web.json_response({
+            "ok": True, "record": False, "best": previous,
+            "verified": False, "verification": "client-reported",
+        })
 
     notify_key = (uid, game)
     now = time.monotonic()
     notifications = request.app[NOTIFY_RATE]
     sent = False
-    last_notification = notifications.get(notify_key)
-    if last_notification is None or now - last_notification >= 60:
-        notifications[notify_key] = now
+    if notification_allowed(notifications, notify_key, now):
         title, unit = GAMES[game]
         deep_link = build_deep_link(game, score, settings["bot_username"], settings["app_short_name"])
         try:
@@ -326,7 +367,10 @@ async def submit_result(request: web.Request) -> web.Response:
             sent = True
         except Exception as exc:
             LOG.info("Record notice not sent to user %s: %s", uid, str(exc)[:160])
-    return web.json_response({"ok": True, "record": True, "sent": sent, "best": score})
+    return web.json_response({
+        "ok": True, "record": True, "sent": sent, "best": score,
+        "verified": False, "verification": "client-reported",
+    })
 
 
 async def leaderboard(request: web.Request) -> web.Response:
@@ -350,6 +394,7 @@ async def leaderboard(request: web.Request) -> web.Response:
         return web.json_response({"ok": False, "error": "bad_game"}, status=400)
     return web.json_response({
         "ok": True, "game": game,
+        "verified": False, "verification": "client-reported",
         "top": request.app[DB].top(game, settings["bot_token"], current_user),
     })
 

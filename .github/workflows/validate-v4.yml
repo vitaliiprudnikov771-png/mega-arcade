@@ -8,6 +8,9 @@ on:
       - ".github/workflows/validate-v4.yml"
       - "mega-arcade-v4.zip"
       - "source-overrides/**"
+      - "bot/**"
+      - "tests/**"
+      - "docs/**"
   pull_request:
     branches: [main]
     paths:

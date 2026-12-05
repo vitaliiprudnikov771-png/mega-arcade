@@ -6,12 +6,14 @@ import time
 import unittest
 from urllib.parse import urlencode
 
+import share_api
 from aiohttp import ClientSession
 from aiohttp.test_utils import AioHTTPTestCase, unittest_run_loop
 
 from share_api import (
     DB, SESSION, Records, build_deep_link, build_prepared_result,
-    close_http_session, create_app, create_http_session, validate_init_data,
+    close_http_session, create_app, create_http_session, notification_allowed,
+    parse_score, rate_limit_entry, validate_init_data,
 )
 
 TOKEN = "123456:TEST_TOKEN_FOR_UNIT_TESTS_ONLY"
@@ -31,6 +33,37 @@ def signed_init_data(user_id=42, *, token=TOKEN, auth_date=None):
     secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
     fields["hash"] = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
     return urlencode(fields)
+
+
+class RateLimitTests(unittest.TestCase):
+    def test_rate_limit_maps_are_bounded(self):
+        original_limit = share_api.MAX_RATE_KEYS
+        try:
+            share_api.MAX_RATE_KEYS = 2
+            prepare = {}
+            rate_limit_entry(prepare, 1, 1.0, 60).append(1.0)
+            rate_limit_entry(prepare, 2, 2.0, 60).append(2.0)
+            rate_limit_entry(prepare, 3, 3.0, 60).append(3.0)
+            self.assertLessEqual(len(prepare), 2)
+
+            notifications = {}
+            self.assertTrue(notification_allowed(notifications, (1, "drift"), 1.0))
+            self.assertTrue(notification_allowed(notifications, (2, "drift"), 2.0))
+            self.assertTrue(notification_allowed(notifications, (3, "drift"), 3.0))
+            self.assertLessEqual(len(notifications), 2)
+        finally:
+            share_api.MAX_RATE_KEYS = original_limit
+
+
+class ScoreValidationTests(unittest.TestCase):
+    def test_integer_score_is_accepted(self):
+        self.assertEqual(parse_score(2400, allow_zero=True), 2400)
+
+    def test_float_and_boolean_scores_are_rejected(self):
+        for value in (2400.9, True, False, "2400.9"):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    parse_score(value, allow_zero=True)
 
 
 class InitDataTests(unittest.TestCase):
@@ -147,6 +180,16 @@ class ApiRouteTests(AioHTTPTestCase):
         self.assertEqual(self.calls, [])
 
     @unittest_run_loop
+    async def test_prepare_rejects_fractional_and_boolean_scores(self):
+        for score in (1.5, True):
+            with self.subTest(score=score):
+                response = await self.client.post(
+                    "/api/prepare-share",
+                    json={"initData": signed_init_data(), "game": "drift", "score": score},
+                )
+                self.assertEqual(response.status, 400)
+
+    @unittest_run_loop
     async def test_unknown_game_rejected(self):
         response = await self.client.post(
             "/api/prepare-share",
@@ -178,10 +221,22 @@ class ApiRouteTests(AioHTTPTestCase):
         data = await response.json()
         self.assertEqual(response.status, 200)
         self.assertTrue(data["record"])
+        self.assertFalse(data["verified"])
+        self.assertEqual(data["verification"], "client-reported")
         method, payload = self.calls[-1]
         self.assertEqual(method, "sendMessage")
         self.assertEqual(payload["reply_markup"]["inline_keyboard"][0][0]["url"],
                          "https://t.me/SupersabeGame/play?startapp=g_drift_2400")
+
+    @unittest_run_loop
+    async def test_submit_result_rejects_fractional_and_boolean_scores(self):
+        for score in (1.5, True):
+            with self.subTest(score=score):
+                response = await self.client.post(
+                    "/api/result",
+                    json={"initData": signed_init_data(), "game": "drift", "score": score},
+                )
+                self.assertEqual(response.status, 400)
 
     @unittest_run_loop
     async def test_leaderboard_rejects_non_object_post_body(self):
@@ -194,6 +249,8 @@ class ApiRouteTests(AioHTTPTestCase):
         response = await self.client.get("/api/leaderboard?game=drift")
         data = await response.json()
         self.assertEqual(response.status, 200)
+        self.assertFalse(data["verified"])
+        self.assertEqual(data["verification"], "client-reported")
         self.assertEqual(data["top"][0]["score"], 2400)
 
     @unittest_run_loop
