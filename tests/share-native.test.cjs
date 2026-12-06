@@ -3,11 +3,20 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 
+async function flushPromises() {
+  await Promise.resolve();
+  await Promise.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+}
+
 async function main() {
   const source = fs.readFileSync(path.join(__dirname, '../source-overrides/share.js'), 'utf8');
   const requests = [];
   const shared = [];
+  const legacy = [];
   let insideTap = false;
+  let resolvePreparation;
+
   const telegram = {
     initData: 'signed-telegram-init-data',
     initDataUnsafe: { start_param: 'g_drift_2400' },
@@ -15,7 +24,8 @@ async function main() {
     shareMessage: (id, callback) => {
       shared.push({ id, calledDuringTap: insideTap });
       if (callback) callback(true);
-    }
+    },
+    openTelegramLink: url => legacy.push({ url, calledDuringTap: insideTap })
   };
 
   function element() {
@@ -49,9 +59,10 @@ async function main() {
   const context = {
     window, document, navigator: {},
     URLSearchParams, Promise, Math, Date,
-    setTimeout, clearTimeout, fetch: async (url, options) => {
+    setTimeout, clearTimeout,
+    fetch: (url, options) => {
       requests.push({ url, options });
-      return { ok: true, json: async () => ({ ok: true, id: 'prepared-message-123' }) };
+      return new Promise(resolve => { resolvePreparation = resolve; });
     }
   };
 
@@ -64,7 +75,7 @@ async function main() {
 
   vm.runInNewContext(source, context, { filename: 'share.js' });
   assert.equal(typeof window.ArcadeShare.mount, 'function');
-  assert.equal(source.includes('switchInlineQuery'), false, 'new share path must not use legacy Inline Mode');
+  assert.equal(source.includes('switchInlineQuery'), false, 'share path must not use legacy Inline Mode');
 
   const children = [];
   const container = {
@@ -74,29 +85,40 @@ async function main() {
   window.ArcadeShare.mount(container, 'drift', 2400, false);
   assert.equal(children.length, 1, 'Game Over should mount the share button');
   assert.match(children[0].innerHTML, /Поделиться/);
+  assert.equal(requests.length, 1, 'Game Over should start preparing a message immediately');
 
-  await new Promise(resolve => setTimeout(resolve, 0));
-  await new Promise(resolve => setTimeout(resolve, 0));
-  assert.equal(requests.length, 1, 'Game Over should pre-prepare a message');
-  assert.equal(requests[0].url, window.ARCADE_CONFIG.apiUrl + '/api/prepare-share');
+  // Critical regression: tap while server preparation is still pending.
+  insideTap = true;
+  children[0].listeners.click({ stopPropagation() {} });
+  insideTap = false;
+  assert.equal(legacy.length, 1, 'an early tap must use the immediate fallback');
+  assert.equal(legacy[0].calledDuringTap, true, 'fallback must run synchronously inside the tap');
+  assert.match(legacy[0].url, /^https:\/\/t\.me\/share\/url\?/);
+
   const payload = JSON.parse(requests[0].options.body);
+  assert.equal(requests[0].url, window.ARCADE_CONFIG.apiUrl + '/api/prepare-share');
   assert.equal(payload.game, 'drift');
   assert.equal(payload.score, 2400);
   assert.equal(payload.initData, 'signed-telegram-init-data');
 
+  // Once the prepared message is ready, the next tap opens Telegram's native picker
+  // synchronously, preserving the required user activation.
+  resolvePreparation({ ok: true, json: async () => ({ ok: true, id: 'prepared-message-123' }) });
+  await flushPromises();
   insideTap = true;
-  window.ArcadeShare.share('drift', 2400);
+  children[0].listeners.click({ stopPropagation() {} });
   insideTap = false;
   assert.equal(shared.length, 1);
   assert.equal(shared[0].id, 'prepared-message-123');
-  assert.equal(shared[0].calledDuringTap, true, 'prewarmed shareMessage must be invoked synchronously from the tap');
+  assert.equal(shared[0].calledDuringTap, true, 'shareMessage must be invoked synchronously from the tap');
+
   const parsed = window.ArcadeShare.parseStart();
   assert.equal(parsed.game, 'drift');
   assert.equal(parsed.score, 2400);
   assert.equal(parsed.raw, 'g_drift_2400');
   assert.equal(window.ArcadeShare.param('drift', 2400), 'g_drift_2400');
 
-  console.log('PASS: Game Over button, backend preparation, direct Telegram shareMessage tap, and challenge deep link');
+  console.log('PASS: early tap fallback, prepared native Telegram share, and challenge deep link');
 }
 
 main().catch(error => {
