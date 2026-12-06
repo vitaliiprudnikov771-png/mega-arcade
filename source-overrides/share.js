@@ -123,6 +123,10 @@
       if (canNativeShare()) {
         var key = id + ':' + Math.floor(score || 0);
         var readyId = prepared[key];
+
+        // Telegram requires shareMessage() to run inside the original user gesture.
+        // Never await network preparation and then call shareMessage: the activation
+        // is gone by then and Telegram may silently refuse to open the chat picker.
         if (typeof readyId === 'string') {
           try {
             t.shareMessage(readyId, function (sent) {
@@ -133,19 +137,11 @@
             delete prepared[key];
           }
         }
-        prepare(id, score).then(function (preparedId) {
-          if (!preparedId) {
-            API.shareLegacy(id, score, url, message, t);
-            return;
-          }
-          try {
-            t.shareMessage(preparedId, function (sent) {
-              if (sent && window.Achievements) window.Achievements.add('share.count', 1);
-            });
-          } catch (e) {
-            API.shareLegacy(id, score, url, message, t);
-          }
-        });
+
+        // Keep preparing in the background for the next tap, but make this tap work
+        // immediately through Telegram's share URL / native browser share fallback.
+        if (!readyId) prepare(id, score);
+        API.shareLegacy(id, score, url, message, t);
         return;
       }
       API.shareLegacy(id, score, url, message, t);
